@@ -1,0 +1,49 @@
+# Builds LyricDrop.exe (one file, fonts and icons inside) and attaches it to a GitHub release.
+# Release: push a tag like v1.0.1. A manual run (Actions tab) builds the exe as a download without releasing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build the exe
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          dotnet publish LyricDrop.csproj -c Release -r win-x64 --self-contained false `
+            -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -p:DebugType=none `
+            -p:Version=$version -o out
+
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process out/LyricDrop.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA/LyricDrop/log.txt" -ErrorAction SilentlyContinue; exit 1 }
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME out/LyricDrop.exe --title "LyricDrop $env:GITHUB_REF_NAME" --generate-notes
+
+      - name: Keep the exe (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyricDrop
+          path: out/LyricDrop.exe

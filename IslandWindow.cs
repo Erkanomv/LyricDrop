@@ -1,0 +1,620 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+
+namespace LyricDrop;
+
+/// A Dynamic Island for lyrics, built to Apple's Live Activity rules (HIG "Live Activities", WWDC23 "Design dynamic Live Activities"):
+/// - an opaque black capsule; content snug inside it with even, concentric margins; nothing drawn to its edge;
+/// - compact: artwork leading, the sung line in the middle, a waveform in the artwork's colour trailing; only as wide as it needs;
+/// - expanded: shown like an alert when a song starts, an enlarged version of compact (same relative placement) plus progress;
+/// - every size change is one spring (Apple's duration/bounce model); content fades/scales in after the shape moves, never jumps;
+/// - motion only while something changes: a paused song stops the waveform, and the island ends after a minute paused.
+/// Click-through, never takes focus. Text is drawn once per line into images; frames only copy them.
+sealed class IslandWindow : LayeredForm
+{
+    // Sizes in points at 1080p; P converts to pixels. Compact height is Apple's 36.67 pt rounded up for desktop distance.
+    const float H = 38, M = 7, ART = 24, ART_R = 7, WAVE_W = 21, MIN_W = 170, MAX_W = 460, SEED_W = 70;
+    const float XW = 372, XH = 84, XR = 30, XM = 14, XART = 56;
+    const float LINE_PX = 15.5f, TITLE_PX = 15, SUB_PX = 13, TIME_PX = 11;
+    const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
+
+    readonly Action onHotkey;
+    readonly Spring sw = new(), sh = new();
+    float alpha, P = float.NaN, scroll, litShown = float.NaN;
+    bool wordSync;
+    bool shown, expanded, wasExpanded, leaving;
+    long morphAt, swapAt, trackAt, playingAt, lineKey = long.MinValue;
+    double lastMs;
+    string trackKey = "", fontName;
+    int builtVersion = -1;
+    Run cur, prev, title, artist, prevTitle, prevArtist;
+    readonly Dictionary<string, Run> times = new();
+    readonly float[] wave = new float[5];
+    Bitmap coverSrc, artSmall, artBig, oldSmall, oldBig, capsule;
+    Color tint = Color.White, tintFrom = Color.White;
+    long artAt;                            // when the artwork last changed: old and new cross-fade
+    const int ART_FADE_MS = 450;
+    bool smooth;                           // something is moving this frame: place images at sub-pixel positions
+    float suspendFade = 1;
+    (float W, float H, float VW, float VH, float R)? handBack;
+    float foldW, foldH, foldR;             // the panel's size and corner while it folds back into the island
+    readonly PointF[] pts = new PointF[3];
+    readonly ImageAttributes fade = new();
+
+    public IslandWindow(Action onHotkey) : base(true) => this.onHotkey = onHotkey;
+
+    /// While the settings panel is open the panel *is* the island: this one steps aside and keeps its state.
+    public bool Suspended;
+    /// Where the capsule is on screen right now (or where it would grow from), so the panel can open out of it.
+    public RectangleF Pill { get; private set; }
+    /// The artwork's colour, used as the panel's accent.
+    public Color Tint => Mix(tintFrom, tint, ArtT);
+
+    float ArtT => Math.Clamp((Environment.TickCount64 - artAt) / (float)ART_FADE_MS, 0, 1);
+
+    /// The settings panel folds back: the island carries on from the panel's size and speed, so it's one motion.
+    public void TakeOver(float w, float h, float vw, float vh, float radius)
+    {
+        handBack = (w, h, vw, vh, radius);
+        Suspended = false;
+        RaiseTopmost();
+    }
+
+    static Color Mix(Color a, Color b, float t) => Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == Native.WM_HOTKEY) onHotkey();
+        base.WndProc(ref m);
+    }
+
+    /// Where the island's top edge sits and how tall the compact island is, for placing the menu under it.
+    public static Rectangle Slot(Rectangle mon, Settings s)
+    {
+        float p = mon.Height / 1080f * s.IslandSize / 100f;
+        int top = mon.Top + (int)(10 * mon.Height / 1080f);
+        return new Rectangle(mon.Left, top, mon.Width, (int)(H * p));
+    }
+
+    // ---------------- text, drawn once ----------------
+
+    /// One run of text baked into images: Lit (full colour), Dim (unsung words) and Blur (for content-replace transitions).
+    /// X/W are each word's place from the text origin; the image has Pad pixels around the text.
+    internal sealed class Run : IDisposable
+    {
+        public string Value; public Line Line; public float[] X, W; public float Width, CapMid; public Bitmap Lit, Dim, Blur; public int Pad;
+        public void Dispose() { Lit?.Dispose(); Dim?.Dispose(); Blur?.Dispose(); }
+    }
+
+    internal static Run Bake(string value, Line line, FontFamily fam, FontStyle style, float px, Color color, bool karaoke, bool blur)
+    {
+        var words = line != null ? line.Words.Select(w => w.Text).ToArray() : new[] { value };
+        using var font = new Font(fam, px, style, GraphicsUnit.Pixel);
+        var t = new Run { Value = value, Line = line, X = new float[words.Length], W = new float[words.Length], Pad = (int)Math.Ceiling(px * 0.5f) };
+        var fmt = StringFormat.GenericTypographic;
+        using (var mb = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(mb))
+        {
+            mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float space = mg.MeasureString("a a", font, PointF.Empty, fmt).Width - mg.MeasureString("aa", font, PointF.Empty, fmt).Width, x = 0;
+            for (int i = 0; i < words.Length; i++)
+            {
+                t.X[i] = x; t.W[i] = mg.MeasureString(words[i], font, PointF.Empty, fmt).Width;
+                x += t.W[i] + space;
+            }
+            t.Width = x - space;
+        }
+        // middle of the capitals, measured from the top of the line box, so text centres optically, not by its box
+        using (var path = new GraphicsPath())
+        {
+            path.AddString("H", fam, (int)style, px, PointF.Empty, fmt);
+            var b = path.GetBounds();
+            t.CapMid = b.Top + b.Height / 2;
+        }
+        int w = (int)Math.Ceiling(t.Width) + t.Pad * 2, h = (int)Math.Ceiling(font.GetHeight()) + t.Pad * 2;
+        Bitmap Draw(Color c)
+        {
+            var bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            using var br = new SolidBrush(c);
+            for (int i = 0; i < words.Length; i++) g.DrawString(words[i], font, br, t.Pad + t.X[i], t.Pad, fmt);
+            return bmp;
+        }
+        t.Lit = Draw(color);
+        if (karaoke) t.Dim = Draw(Color.FromArgb(97, color)); // unsung words at 38 %, like Apple Music's sing-along lyrics
+        if (blur) t.Blur = Blurred(t.Lit);
+        return t;
+    }
+
+    /// A soft copy: shrink to a quarter and back up with smooth filtering. Drawn once per line.
+    static Bitmap Blurred(Bitmap src)
+    {
+        int w = Math.Max(1, src.Width / 4), h = Math.Max(1, src.Height / 4);
+        using var small = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(src, 0, 0, w, h); }
+        var big = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(big)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(small, 0, 0, src.Width, src.Height); }
+        return big;
+    }
+
+    /// Copies part of a text image with its text origin at (x, y): fast 1:1 copy when opaque, faded otherwise.
+    void Blit(Graphics g, Run t, Bitmap img, float x, float y, float a, float fromX = float.MinValue, float toX = float.MaxValue)
+    {
+        if (img == null || a <= 0.01f) return;
+        int sx = (int)Math.Max(0, Math.Floor(fromX + t.Pad)), ex = (int)Math.Min(img.Width, Math.Ceiling(toX + t.Pad));
+        if (ex <= sx) return;
+        Place(g, img, new RectangleF(sx, 0, ex - sx, img.Height), x - t.Pad + sx, y - t.Pad, a);
+    }
+
+    /// Copies part of an image 1:1. Settled: snapped to whole pixels, crisp and fast. Moving: at its exact sub-pixel spot
+    /// with smooth filtering, so slow motion glides instead of stepping a pixel at a time.
+    void Place(Graphics g, Bitmap img, RectangleF src, float x, float y, float a)
+    {
+        if (!smooth) { x = MathF.Round(x); y = MathF.Round(y); }
+        bool whole = x == MathF.Floor(x) && y == MathF.Floor(y) && g.Transform.IsIdentity;
+        if (whole && a >= 0.995f) { g.DrawImage(img, new Rectangle((int)x, (int)y, (int)src.Width, (int)src.Height), src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel); return; }
+        var im = g.InterpolationMode; var po = g.PixelOffsetMode;
+        if (!whole) { g.InterpolationMode = InterpolationMode.Bilinear; g.PixelOffsetMode = PixelOffsetMode.Half; }
+        pts[0] = new PointF(x, y); pts[1] = new PointF(x + src.Width, y); pts[2] = new PointF(x, y + src.Height);
+        fade.SetColorMatrix(new ColorMatrix { Matrix33 = Math.Min(1, a) });
+        g.DrawImage(img, pts, src, GraphicsUnit.Pixel, fade);
+        g.InterpolationMode = im; g.PixelOffsetMode = po;
+    }
+
+    // ---------------- frame ----------------
+
+    public bool Step(bool want, Playback pb, LyricSet set, Settings s, Rectangle mon, Bitmap cover, bool compactOnly)
+    {
+        double nowMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+        long now = (long)nowMs;
+        float dt = lastMs == 0 ? 0.016f : (float)Math.Min(0.05, (nowMs - lastMs) / 1000.0);
+        lastMs = nowMs;
+
+        if (pb is { Playing: true }) playingAt = now;
+        if (Suspended)
+        {
+            // the panel opens out of the island underneath: fade this last picture away on top of it (no redraw)
+            if (!shown) Pill = SeedPill(mon, s);
+            if (!Visible) return false;
+            RaiseTopmost(); // stay above the panel while it takes focus
+            suspendFade = Math.Max(0, suspendFade - dt / 0.16f);
+            if (suspendFade <= 0) { Hide(); suspendFade = 1; return false; }
+            MoveAlpha(ScreenPos.X, ScreenPos.Y, (byte)(255 * alpha * suspendFade));
+            return true;
+        }
+        suspendFade = 1;
+
+        float p = mon.Height / 1080f * s.IslandSize / 100f;
+        var f = Fonts.Get(s.IslandFont);
+        if (p != P || s.Version != builtVersion || f.Name != fontName)
+        {
+            P = p; builtVersion = s.Version; fontName = f.Name;
+            Free(ref cur); Free(ref prev); Free(ref title); Free(ref artist); Free(ref prevTitle); Free(ref prevArtist);
+            foreach (var t in times.Values) t.Dispose();
+            times.Clear();
+            capsule?.Dispose(); capsule = null;
+            MakeArt(cover, false); lineKey = long.MinValue; // same artwork at the new size: no fade
+        }
+        if (handBack is { } hb)
+        {
+            handBack = null;
+            sw.X = hb.W / p; sw.V = hb.VW / p; sh.X = hb.H / p; sh.V = hb.VH / p;
+            foldW = hb.W; foldH = hb.H; foldR = hb.R;
+            if (!shown) { shown = true; alpha = 1; }
+            // back from settings: fold into the compact island, not a song banner that ran out while the panel was open
+            expanded = wasExpanded = false; trackAt = Math.Min(trackAt, now - BANNER_MS);
+            leaving = false; morphAt = now - 120; // the panel's content already faded: bring the lyric straight in
+        }
+        if (shown && !Visible) { Show(); RaiseTopmost(); }
+        bool has = want && pb != null && !string.IsNullOrWhiteSpace(pb.Title) && now - playingAt < PAUSE_END_MS;
+        if (!has && !shown) { Pill = SeedPill(mon, s); return false; }
+
+        if (has && !shown)
+        {
+            // grows out of a small pill, like the island waking up
+            Show(); RaiseTopmost(); shown = true; leaving = false;
+            sw.Reset(SEED_W); sh.Reset(H); alpha = 0; morphAt = now; expanded = wasExpanded = false;
+        }
+        if (!has && !leaving) { leaving = true; morphAt = now; wasExpanded = expanded; }
+        else if (has && leaving) { leaving = false; morphAt = now; wasExpanded = expanded; }
+
+        var fam = f.Family; var style = f.Style;
+        var subFam = f.Name == "System" ? Fonts.UiRegular : fam;
+        if (pb != null)
+        {
+            if (!ReferenceEquals(cover, coverSrc)) MakeArt(cover, true);
+            string song = pb.Title + "\n" + pb.Artist;
+            if (song != trackKey)
+            {
+                trackKey = song; trackAt = now;
+                Free(ref prevTitle); Free(ref prevArtist); prevTitle = title; prevArtist = artist; title = artist = null;
+            }
+        }
+        bool paused = pb == null || now - playingAt > 400;
+        long pos = (pb?.PositionMs ?? 0) + s.OffsetMs;
+        wordSync = set?.WordSync == true;
+        bool banner = !compactOnly && now - trackAt < BANNER_MS && !leaving;
+        var line = Held(set, pos);
+        bool karaoke = !paused && line != null && line.Words.Length > 0;
+        string text = karaoke ? line.Text : pb?.Title ?? "";
+        long key = karaoke ? line.Start : paused ? -3 : -1;
+        if (pb != null && (key != lineKey || cur == null || cur.Value != text))
+        {
+            if (cur != null && lineKey != long.MinValue) { Free(ref prev); prev = cur; swapAt = now; } else Free(ref cur);
+            cur = Bake(text, karaoke ? line : null, fam, style, LINE_PX * P, karaoke ? Color.White : Theme.Secondary, karaoke, true);
+            lineKey = key; scroll = litShown = float.NaN;
+        }
+        if (pb != null)
+        {
+            title ??= Bake(pb.Title, null, fam, style, TITLE_PX * P, Color.White, false, false);
+            artist ??= Bake(string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, null, subFam, FontStyle.Regular, SUB_PX * P, Theme.Secondary, false, false);
+        }
+
+        if (banner != expanded) { wasExpanded = expanded; expanded = banner; morphAt = now; }
+
+        // ---- shape: one spring for width and height (Apple: duration 0.5 s, bounce 0.2 to expand; calmer for line widths) ----
+        float textRoom = MAX_W - (M + ART + 10 + 12 + WAVE_W + M + 2);
+        float compactW = Math.Clamp(M + ART + 10 + Math.Min(cur?.Width / P ?? 0, textRoom) + 12 + WAVE_W + M + 2, MIN_W, MAX_W);
+        float tw = leaving ? SEED_W : expanded ? XW : compactW, th = leaving ? H : expanded ? XH : H;
+        bool morphing = now - morphAt < 700;
+        float dur = morphing ? 0.5f : 0.42f, bounce = morphing ? 0.2f : 0.1f;
+        bool moving = sw.Step(tw, dt, dur, bounce) | sh.Step(th, dt, dur, bounce);
+
+        alpha = leaving ? (sw.X < SEED_W + 30 ? Math.Max(0, alpha - dt / 0.15f) : alpha) : Math.Min(1, alpha + dt / 0.12f);
+        if (leaving && alpha <= 0)
+        {
+            Hide(); FreeSurface(); shown = false; leaving = false;
+            Free(ref cur); Free(ref prev); lineKey = long.MinValue;
+            return false;
+        }
+
+        // ---- draw ----
+        if (!moving && foldH > 0) foldW = foldH = 0; // fold finished: back to the island's own window size
+        int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 8) * P), wh = (int)((Math.Max(XH, foldH / P) + 8) * P);
+        var slot = Slot(mon, s);
+        int left = s.IslandLeft ? mon.Left + (int)(16 * P) : mon.Left + (mon.Width - ww) / 2;
+        var g = BeginFrame(ww, wh);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor; // text/art copies are 1:1 at whole pixels
+        float w = sw.X * P, h = sh.X * P;
+        float since = (now - morphAt) / 1000f;
+        float swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS ? 1 : 0;
+        smooth = moving || swapping > 0 || since < 0.45f;
+        float x0 = s.IslandLeft ? 3 * P : (ww - w) / 2, y0 = 2;
+        if (!smooth) x0 = MathF.Round(x0);
+        var pill = new RectangleF(x0, y0, w, h);
+        float r = XR * P;
+        if (foldH > XH * P && h > XH * P) r += (h - XH * P) / (foldH - XH * P) * (foldR - XR * P); // corner eases from the panel's
+        r = Math.Min(h / 2, r);
+        DrawCapsule(g, pill, r, moving || ArtT < 1);
+
+        // content: the outgoing layout fades out fast, the incoming one fades and scales in once the shape is under way
+        float inA = leaving ? Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.12f) / 0.28f);
+        float outA = wasExpanded != expanded && !leaving ? Math.Max(0, 1 - since / 0.12f) : 0;
+        var clip = g.Save();
+        g.SetClip(pill);
+        bool animating = moving || alpha < 1 || inA < 1 || outA > 0 || !paused || swapping > 0 || ArtT < 1;
+        if (pb != null)
+        {
+            if (expanded) { DrawExpanded(g, pill, pb, inA, paused, now, dt); if (outA > 0) DrawCompact(g, pill, pos, karaoke, outA, paused, now, dt, ref animating); }
+            else { DrawCompact(g, pill, pos, karaoke, inA, paused, now, dt, ref animating); if (outA > 0) DrawExpanded(g, pill, pb, outA, paused, now, dt); }
+        }
+        g.Restore(clip);
+        EndFrame(left, slot.Top - 2, (byte)(255 * alpha));
+        Pill = new RectangleF(left + pill.X, slot.Top - 2 + pill.Y, pill.Width, pill.Height);
+        return animating;
+    }
+
+    /// The small pill the island grows from, for when nothing is showing.
+    static RectangleF SeedPill(Rectangle mon, Settings s)
+    {
+        float p = mon.Height / 1080f * s.IslandSize / 100f, w = SEED_W * p, h = H * p;
+        var slot = Slot(mon, s);
+        float x = s.IslandLeft ? mon.Left + 16 * p + 3 * p : mon.Left + (mon.Width - w) / 2;
+        return new RectangleF(x, slot.Top, w, h);
+    }
+
+    static float Ease(float x) { x = Math.Clamp(x, 0, 1); return 1 - (1 - x) * (1 - x) * (1 - x); } // ease-out cubic
+
+    void DrawCapsule(Graphics g, RectangleF pill, float r, bool moving)
+    {
+        // settled: the capsule is identical every frame, so draw it once and copy it
+        if (!moving)
+        {
+            int cw = (int)Math.Ceiling(pill.Width) + 2, ch = (int)Math.Ceiling(pill.Height) + 2;
+            if (capsule == null || capsule.Width != cw || capsule.Height != ch)
+            {
+                capsule?.Dispose();
+                capsule = new Bitmap(cw, ch, PixelFormat.Format32bppPArgb);
+                using var cg = Graphics.FromImage(capsule);
+                cg.SmoothingMode = SmoothingMode.AntiAlias;
+                Capsule(cg, new RectangleF(1, 1, pill.Width, pill.Height), r, Tint);
+            }
+            g.DrawImage(capsule, new Rectangle((int)pill.X - 1, (int)pill.Y - 1, capsule.Width, capsule.Height), 0, 0, capsule.Width, capsule.Height, GraphicsUnit.Pixel);
+        }
+        else Capsule(g, pill, r, Tint);
+    }
+
+    /// Opaque black, plus Apple's dark-mode key line: a hairline tinted to match the content, so it reads on dark backgrounds.
+    static void Capsule(Graphics g, RectangleF r, float rad, Color tint)
+    {
+        using var path = Shapes.Round(r, rad);
+        using (var b = new SolidBrush(Color.Black)) g.FillPath(b, path);
+        using var inner = Shapes.Round(RectangleF.Inflate(r, -0.5f, -0.5f), rad - 0.5f);
+        using var pen = new Pen(Color.FromArgb(46, tint), 1f);
+        g.DrawPath(pen, inner);
+    }
+
+    void DrawCompact(Graphics g, RectangleF pill, long pos, bool karaoke, float a, bool paused, long now, float dt, ref bool animating)
+    {
+        if (a <= 0.01f || cur == null) return;
+        float cy = pill.Y + Math.Min(pill.Height, H * P) / 2, m = M * P;
+        // even margins: the artwork sits as far from the top as from the side
+        DrawArt(g, artSmall, oldSmall, pill.X + m, cy - ART * P / 2, ART * P, ART_R * P, a);
+        float wx = pill.Right - (M + 2 + WAVE_W) * P;
+        DrawWave(g, wx, cy, a, paused, now, dt);
+
+        float tx = pill.X + m + ART * P + 10 * P, viewW = wx - 12 * P - tx;
+        if (viewW < 4) return;
+        var st = g.Save();
+        g.IntersectClip(new RectangleF(tx, pill.Y, viewW, pill.Height));
+        float swap = Ease((now - swapAt) / (float)SWAP_MS), lift = 7 * P;
+        if (swap < 1 && prev != null)
+        {
+            // content replace: the old line rises, softens and fades; the new one rises in from below and sharpens
+            float py = cy - prev.CapMid - swap * lift, pxx = tx + Center(prev, viewW);
+            Blit(g, prev, prev.Lit, pxx, py, a * (1 - swap) * (1 - swap));
+            Blit(g, prev, prev.Blur, pxx, py, a * 2 * swap * (1 - swap));
+        }
+        float ny = cy - cur.CapMid + (1 - swap) * lift, sharp = swap * swap, soft = 2 * swap * (1 - swap);
+        if (karaoke) Karaoke(g, cur, pos, tx, viewW, ny, a, sharp, soft, dt);
+        else
+        {
+            float x = tx + Center(cur, viewW);
+            if (cur.Width > viewW) { x = tx - Marquee(now, cur.Width - viewW); animating = true; }
+            Blit(g, cur, cur.Lit, x, ny, a * sharp);
+            Blit(g, cur, cur.Blur, x, ny, a * soft);
+        }
+        g.Restore(st);
+    }
+
+    static float Center(Run t, float viewW) => Math.Max(0, (viewW - t.Width) / 2);
+
+    /// Where the sung part ends, in pixels from the start of the text. With word timing each word lights up fully within
+    /// 0.2 s of being sung (sooner if it's shorter), so the fill keeps up with the voice instead of finishing each word
+    /// only when the next one starts. Line timing (words spread evenly) sweeps steadily across each word.
+    internal static float LitX(Run t, long pos, bool wordSync)
+    {
+        var words = t.Line.Words;
+        int last = Array.FindLastIndex(words, w => w.Start <= pos);
+        if (last < 0) return 0;
+        float len = Math.Max(1, words[last].End - words[last].Start);
+        float k = Math.Clamp((pos - words[last].Start) / (wordSync ? Math.Min(len, 200) : len), 0, 1);
+        if (wordSync) k = 1 - (1 - k) * (1 - k); // eases out: quick to light, gentle to settle
+        return t.X[last] + t.W[last] * k;
+    }
+
+    /// Sung words light up left to right with a soft leading edge, like Apple Music's sing-along lyrics.
+    /// Long lines glide sideways to keep the word being sung in view.
+    void Karaoke(Graphics g, Run t, long pos, float tx, float viewW, float y, float a, float sharp, float soft, float dt)
+    {
+        float lit = LitX(t, pos, wordSync);
+        // word timing jumps from word to word: glide towards it (line timing is already a steady sweep)
+        if (wordSync) lit = litShown = float.IsNaN(litShown) || lit < litShown ? lit : litShown + (lit - litShown) * (1 - (float)Math.Exp(-20 * dt));
+        float target = t.Width <= viewW ? 0 : Math.Clamp(lit - viewW * 0.45f, 0, t.Width - viewW);
+        scroll = float.IsNaN(scroll) ? target : scroll + (target - scroll) * (1 - (float)Math.Exp(-6 * dt));
+        float x = tx + (t.Width <= viewW ? Center(t, viewW) : -(float)Math.Round(scroll));
+        float edge = 5 * P;
+        Blit(g, t, t.Dim, x, y, a * sharp, lit + edge);
+        Blit(g, t, t.Lit, x, y, a * sharp, float.MinValue, lit);
+        Blit(g, t, t.Lit, x, y, a * sharp * 0.55f, lit, lit + edge); // soft leading edge
+        Blit(g, t, t.Dim, x, y, a * sharp * 0.45f, lit, lit + edge);
+        Blit(g, t, t.Blur, x, y, a * soft);
+    }
+
+    void DrawExpanded(Graphics g, RectangleF pill, Playback pb, float a, bool paused, long now, float dt)
+    {
+        if (a <= 0.01f || title == null) return;
+        float m = XM * P, art = XART * P;
+        // scaled in from 96 %, around the island's centre, as the enlarged version of the compact layout
+        var st = g.Save();
+        if (a < 1)
+        {
+            float k = 0.96f + 0.04f * a, cx = pill.X + pill.Width / 2, cy = pill.Y + Math.Min(pill.Height, XH * P) / 2;
+            g.TranslateTransform(cx, cy); g.ScaleTransform(k, k); g.TranslateTransform(-cx, -cy);
+            g.InterpolationMode = InterpolationMode.Bilinear; // scaled copies only during the 0.3 s scale-in
+        }
+        float x = pill.X + (pill.Width - XW * P) / 2, y = pill.Y + Math.Min(0, (pill.Height - XH * P) / 2); // lay out at full size
+        // concentric: the artwork's corner radius is the island's radius minus the margin
+        DrawArt(g, artBig, oldBig, x + m, y + m, art, (XR - XM) * P, a);
+        float tx = x + m + art + 12 * P, right = x + XW * P - m - 4 * P;
+        DrawWave(g, right - WAVE_W * P, y + m + 9 * P, a, paused, now, dt);
+        var clip = g.Save();
+        g.IntersectClip(new RectangleF(tx, y, right - WAVE_W * P - 10 * P - tx, XH * P));
+        // a new song: the old title and artist rise and fade, the new ones rise in
+        float sw2 = Ease((now - trackAt) / (float)SWAP_MS), lift = 6 * P * (1 - sw2);
+        if (sw2 < 1 && prevTitle != null)
+        {
+            Blit(g, prevTitle, prevTitle.Lit, tx, y + m + 9 * P - prevTitle.CapMid - 6 * P * sw2, a * (1 - sw2));
+            if (prevArtist != null) Blit(g, prevArtist, prevArtist.Lit, tx, y + m + 27 * P - prevArtist.CapMid - 6 * P * sw2, a * (1 - sw2));
+        }
+        Blit(g, title, title.Lit, tx, y + m + 9 * P - title.CapMid + lift, a * sw2);
+        Blit(g, artist, artist.Lit, tx, y + m + 27 * P - artist.CapMid + lift, a * sw2);
+        g.Restore(clip);
+
+        // progress: elapsed, a capsule track, remaining, on one row level with the artwork's lower edge
+        if (pb.DurationMs > 0)
+        {
+            float rowY = y + m + art - 7 * P;
+            var t1 = Time(Fmt(pb.PositionMs)); var t2 = Time("-" + Fmt(Math.Max(0, pb.DurationMs - pb.PositionMs)));
+            Blit(g, t1, t1.Lit, tx, rowY - t1.CapMid, a);
+            Blit(g, t2, t2.Lit, right - t2.Width, rowY - t2.CapMid, a);
+            float bx = tx + t1.Width + 8 * P, bw = right - t2.Width - 8 * P - bx, bh = 4 * P;
+            if (bw > 10)
+            {
+                float prog = Math.Clamp(pb.PositionMs / (float)pb.DurationMs, 0, 1);
+                using var track = Shapes.Round(new RectangleF(bx, rowY - bh / 2, bw, bh), bh / 2);
+                using (var tb = new SolidBrush(Color.FromArgb((int)(60 * a), 255, 255, 255))) g.FillPath(tb, track);
+                if (prog > 0)
+                {
+                    using var fill = Shapes.Round(new RectangleF(bx, rowY - bh / 2, Math.Max(bh, bw * prog), bh), bh / 2);
+                    using var fb = new SolidBrush(Color.FromArgb((int)(255 * a), 255, 255, 255));
+                    g.FillPath(fb, fill);
+                }
+            }
+        }
+        g.Restore(st);
+    }
+
+    Run Time(string s)
+    {
+        if (times.TryGetValue(s, out var t)) return t;
+        if (times.Count > 16) { foreach (var v in times.Values) v.Dispose(); times.Clear(); }
+        return times[s] = Bake(s, null, Fonts.UiBold, FontStyle.Regular, TIME_PX * P, Theme.Secondary, false, false);
+    }
+
+    static string Fmt(long ms) { long sec = ms / 1000; return $"{sec / 60}:{sec % 60:00}"; }
+
+    /// Apple Music's waveform: capsule bars in the artwork's colour, centred on the row. Flat dots while paused.
+    void DrawWave(Graphics g, float x, float cy, float a, bool paused, long now, float dt)
+    {
+        float bw = 3 * P, gap = 1.5f * P, max = 16 * P;
+        using var b = new SolidBrush(Color.FromArgb((int)(255 * a), Tint));
+        for (int i = 0; i < wave.Length; i++)
+        {
+            // shortcut: an even sway, not the real audio (reading audio would cost CPU); upgrade with WASAPI loopback if wanted
+            float level = paused ? 0 : 0.3f + 0.7f * (float)Math.Abs(Math.Sin(now / (210.0 + i * 37) + i * 1.3) * Math.Sin(now / 530.0 + i));
+            wave[i] += (level - wave[i]) * (1 - (float)Math.Exp(-14 * dt));
+            float bh = Math.Max(bw, max * wave[i]);
+            using var bar = Shapes.Round(new RectangleF(x + i * (bw + gap), cy - bh / 2, bw, bh), bw / 2);
+            g.FillPath(b, bar);
+        }
+    }
+
+    /// The artwork; when it changes, the new one fades in over the old (or over the grey placeholder).
+    void DrawArt(Graphics g, Bitmap img, Bitmap old, float x, float y, float size, float rad, float a)
+    {
+        float t = ArtT;
+        if (t < 1) OneArt(g, old, x, y, size, rad, a);
+        OneArt(g, img, x, y, size, rad, a * Ease(t));
+    }
+
+    void OneArt(Graphics g, Bitmap img, float x, float y, float size, float rad, float a)
+    {
+        if (a <= 0.01f) return;
+        if (img != null) { Place(g, img, new RectangleF(0, 0, img.Width, img.Height), x, y, a); return; }
+        using var path = Shapes.Round(new RectangleF(x, y, size, size), rad);
+        using var b = new SolidBrush(Color.FromArgb((int)(255 * a), 44, 44, 46));
+        g.FillPath(b, path);
+    }
+
+    void MakeArt(Bitmap src, bool fadeIn)
+    {
+        coverSrc = src;
+        // keep the old artwork to fade out under the new one
+        oldSmall?.Dispose(); oldBig?.Dispose(); oldSmall = artSmall; oldBig = artBig; artSmall = artBig = null;
+        if (!fadeIn) { oldSmall?.Dispose(); oldBig?.Dispose(); oldSmall = oldBig = null; }
+        tintFrom = Tint; artAt = fadeIn && shown ? Environment.TickCount64 : 0;
+        capsule?.Dispose(); capsule = null; // the key line takes the artwork's colour
+        tint = Color.White;
+        if (src == null) return;
+        try
+        {
+            artSmall = Rounded(src, (int)Math.Round(ART * P), ART_R * P);
+            artBig = Rounded(src, (int)Math.Round(XART * P), (XR - XM) * P);
+            tint = Vivid(src);
+        }
+        catch (Exception e) { Log.Write("island art: " + e.Message); }
+    }
+
+    /// The artwork's most colourful tone, lifted so it reads on black; white when the artwork is grey.
+    static Color Vivid(Bitmap src)
+    {
+        using var tiny = new Bitmap(src, 12, 12);
+        Color best = Color.White; float bestScore = 0.12f;
+        for (int y = 0; y < 12; y++)
+            for (int x = 0; x < 12; x++)
+            {
+                var c = tiny.GetPixel(x, y);
+                float max = Math.Max(c.R, Math.Max(c.G, c.B)) / 255f, min = Math.Min(c.R, Math.Min(c.G, c.B)) / 255f;
+                float sat = max <= 0 ? 0 : (max - min) / max, score = sat * (0.35f + max);
+                if (score > bestScore) { bestScore = score; best = c; }
+            }
+        if (best == Color.White) return best;
+        float top = Math.Max(best.R, Math.Max(best.G, best.B)), k = 235f / Math.Max(1, top);
+        return Color.FromArgb(Math.Min(255, (int)(best.R * k)), Math.Min(255, (int)(best.G * k)), Math.Min(255, (int)(best.B * k)));
+    }
+
+    static Bitmap Rounded(Bitmap src, int size, float rad)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using var scaled = new Bitmap(src, size, size);
+        using var tb = new TextureBrush(scaled, WrapMode.Clamp);
+        using var path = Shapes.Round(new RectangleF(0, 0, size, size), rad);
+        g.FillPath(tb, path);
+        return bmp;
+    }
+
+    static float Marquee(long now, float travel)
+    {
+        double period = 3000 + travel * 40.0, t = now % (long)(period * 2) / period, f = t < 1 ? t : 2 - t;
+        return (float)(travel * Math.Clamp((f - 0.2) / 0.6, 0, 1));
+    }
+
+    /// The line being sung, or the last one through short gaps. Instrumental breaks over 4 s show the song title.
+    internal static Line Held(LyricSet set, long pos)
+    {
+        if (set == null) return null;
+        int i = Array.FindLastIndex(set.Lines, l => l.Start <= pos);
+        if (i < 0) return null;
+        return pos <= set.Lines[i].End + HOLD_MS ? set.Lines[i] : null;
+    }
+
+    static void Free(ref Run t) { t?.Dispose(); t = null; }
+
+    protected override void Dispose(bool disposing)
+    {
+        cur?.Dispose(); prev?.Dispose(); title?.Dispose(); artist?.Dispose(); prevTitle?.Dispose(); prevArtist?.Dispose();
+        capsule?.Dispose(); artSmall?.Dispose(); artBig?.Dispose(); oldSmall?.Dispose(); oldBig?.Dispose(); fade.Dispose();
+        foreach (var t in times.Values) t.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// Apple's spring, set by perceptual duration and bounce (WWDC23 "Animate with springs"):
+/// stiffness = (2π / duration)², damping = 4π (1 − bounce) / duration, mass 1. bounce 0 = no overshoot.
+sealed class Spring
+{
+    public float X, V;
+    public void Reset(float x) { X = x; V = 0; }
+
+    /// Advances toward target; false once it has come to rest there.
+    public bool Step(float target, float dt, float duration, float bounce)
+    {
+        float k = MathF.Pow(2 * MathF.PI / duration, 2), c = 4 * MathF.PI * (1 - bounce) / duration;
+        int n = Math.Max(1, (int)Math.Ceiling(dt / 0.002f));
+        float h = dt / n;
+        for (int i = 0; i < n; i++) { V += (k * (target - X) - c * V) * h; X += V * h; }
+        if (Math.Abs(target - X) < 0.02f && Math.Abs(V) < 0.5f) { X = target; V = 0; return false; }
+        return true;
+    }
+
+    /// Self-check: settles, a bounce overshoots a little, no bounce never overshoots.
+    public static bool Test()
+    {
+        static (float Peak, bool Settled) Run(float bounce)
+        {
+            var s = new Spring(); s.Reset(0); float peak = 0; bool moving = true;
+            for (int i = 0; i < 300 && moving; i++) { moving = s.Step(100, 1 / 120f, 0.5f, bounce); peak = Math.Max(peak, s.X); }
+            return (peak, !moving);
+        }
+        var b = Run(0.2f); var z = Run(0);
+        return b.Settled && z.Settled && b.Peak > 101 && b.Peak < 115 && z.Peak <= 100.01f;
+    }
+}
