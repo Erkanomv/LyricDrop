@@ -153,15 +153,38 @@ sealed class MediaReader
     static string Norm(string s) => System.Text.RegularExpressions.Regex.Replace((s ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]+", "");
     static string Str(System.Text.Json.JsonElement o, string k) => o.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : "";
 
-    // --demo: a fake 24 s song so the overlay can be checked without Spotify.
+    // --demo: a made-up 24 s song with its own drawn cover, so the overlay can be checked (and shown) without Spotify.
     async Task DemoLoop()
     {
         long start = Stopwatch.GetTimestamp();
+        Cover = DemoCover();
         while (true)
         {
             long ms = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds % 24_000;
-            Current = new Playback("Demo Track", "LyricDrop", "", 24_000, true, ms, Stopwatch.GetTimestamp());
+            Current = new Playback("City Lights", "Nova Lane", "", 24_000, true, ms, Stopwatch.GetTimestamp());
             await Task.Delay(1000);
         }
+    }
+
+    /// A retro sunset: a striped orange sun over a night sky. Made up, so screenshots carry nobody's artwork.
+    static Bitmap DemoCover()
+    {
+        const int n = 600;
+        var bmp = new Bitmap(n, n);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var all = new Rectangle(0, 0, n, n);
+        using (var sky = new System.Drawing.Drawing2D.LinearGradientBrush(all, Color.FromArgb(22, 28, 66), Color.FromArgb(70, 24, 60), 90f))
+            g.FillRectangle(sky, all);
+        var sun = new RectangleF(130, 120, 340, 340);
+        using (var sb = new System.Drawing.Drawing2D.LinearGradientBrush(sun, Color.FromArgb(255, 196, 70), Color.FromArgb(255, 74, 92), 90f))
+            g.FillEllipse(sb, sun);
+        using (var band = new SolidBrush(Color.FromArgb(52, 26, 62))) // stripes cut through the lower half, thicker towards the bottom
+            for (int k = 0; k < 6; k++) g.FillRectangle(band, 0, 300 + k * 28 + k * k * 2, n, 4 + k * 3);
+        using (var ground = new SolidBrush(Color.FromArgb(14, 12, 30))) g.FillRectangle(ground, 0, 470, n, n - 470);
+        using var line = new Pen(Color.FromArgb(150, 255, 90, 120), 2f);
+        for (int k = 0; k < 5; k++) g.DrawLine(line, 0, 480 + k * k * 9, n, 480 + k * k * 9); // a grid floor going away
+        for (int k = -6; k <= 6; k++) g.DrawLine(line, n / 2 + k * 24, 470, n / 2 + k * 140, n);
+        return bmp;
     }
 }

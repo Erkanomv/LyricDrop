@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/compact.png" width="420" alt="The island showing a lyric, sung words lit up">
+  <img src="docs/lyrics.gif" width="420" alt="The island lighting up each word as it's sung">
   <br>
-  <img src="docs/expanded.png" width="420" alt="The island opened to show the song">
+  <img src="docs/song-start.gif" width="420" alt="A new song: the island springs open to show it, then settles back">
 </p>
 
 ## Features
@@ -34,7 +34,7 @@
 2. Play something in Spotify.
 3. Press **Insert** for settings.
 
-<img src="docs/settings.png" width="300" align="right" alt="The settings panel">
+<img src="docs/settings.gif" width="300" align="right" alt="Insert opens the island into settings and folds it back">
 
 Settings open out of the island. You can move it, resize it, choose from 7 fonts, nudge the lyrics timing and have it start when you sign in.
 
