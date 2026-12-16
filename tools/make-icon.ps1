@@ -84,6 +84,7 @@ function Write-Ico([System.Drawing.Color]$color, [string]$name) {
 
 $black = [System.Drawing.Color]::FromArgb(255, 0, 0, 0)
 (Draw-Mark 1024 $black).Save((Join-Path $root 'logo.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+(Draw-Mark 512 ([System.Drawing.Color]::White)).Save((Join-Path $root 'docs\logo-white.png'), [System.Drawing.Imaging.ImageFormat]::Png) # the readme, in GitHub's dark mode
 Write-Ico $black 'LyricDrop.ico'
 Write-Ico ([System.Drawing.Color]::White) 'LyricDrop-white.ico'
-"wrote logo.png, LyricDrop.ico and LyricDrop-white.ico"
+"wrote logo.png, docs\logo-white.png, LyricDrop.ico and LyricDrop-white.ico"
