@@ -1,3 +1,4 @@
+// Starts LyricDrop: the tray icon, the Insert hotkey, and the timer that runs each frame of the island and settings.
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 
