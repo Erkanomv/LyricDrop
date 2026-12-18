@@ -24,12 +24,26 @@ sealed class MediaReader
 {
     public volatile Playback Current;
     public volatile Bitmap Cover;
+    volatile GlobalSystemMediaTransportControlsSession session;
+    TaskCompletionSource kick = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    volatile bool demoPaused;
+
+    /// The island's buttons: 0 previous, 1 play/pause, 2 next. Sent through Windows' media controls, like media keys.
+    public void Control(int i)
+    {
+        if (demoLoop) { if (i == 1) demoPaused = !demoPaused; Log.Write($"control {i}"); return; }
+        var s = session;
+        if (s == null) return;
+        _ = (i switch { 0 => s.TrySkipPreviousAsync(), 1 => s.TryTogglePlayPauseAsync(), _ => s.TrySkipNextAsync() }).AsTask()
+            .ContinueWith(_ => Task.Delay(150).ContinueWith(_ => kick.TrySetResult())); // read the new state now, not in a second
+    }
 
     string lastKey;
     TimeSpan lastPos;
     DateTimeOffset lastUpd;
 
-    public MediaReader(bool demo) => _ = Task.Run(demo ? DemoLoop : Loop);
+    readonly bool demoLoop;
+    public MediaReader(bool demo) { demoLoop = demo; _ = Task.Run(demo ? DemoLoop : Loop); }
 
     async Task Loop()
     {
@@ -47,13 +61,15 @@ sealed class MediaReader
                 mgr = null; Current = null; lastKey = null;
                 await Task.Delay(2000);
             }
-            await Task.Delay(Current?.Playing == true ? 400 : 1000);
+            await Task.WhenAny(Task.Delay(Current?.Playing == true ? 400 : 1000), kick.Task);
+            if (kick.Task.IsCompleted) kick = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
     async Task Poll(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
         var s = mgr.GetSessions().FirstOrDefault(x => x.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
+        session = s;
         if (s == null) { Current = null; lastKey = null; return; }
 
         var props = await s.TryGetMediaPropertiesAsync();
@@ -164,7 +180,7 @@ sealed class MediaReader
             long ms = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds % 24_000;
             // --long: a very long made-up title, to check how the island fits and scrolls it
             string title = Environment.GetCommandLineArgs().Contains("--long") ? "City Lights After Midnight on the Long Road Home (Extended Night Drive Version)" : "City Lights";
-            Current = new Playback(title, "Nova Lane", "", 24_000, true, ms, Stopwatch.GetTimestamp());
+            Current = new Playback(title, "Nova Lane", "", 24_000, !demoPaused, ms, Stopwatch.GetTimestamp());
             await Task.Delay(1000);
         }
     }

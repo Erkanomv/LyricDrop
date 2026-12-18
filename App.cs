@@ -70,6 +70,7 @@ sealed class App : ApplicationContext
         this.demo = demo;
         Media = new MediaReader(demo);
         island = new IslandWindow(ToggleMenu, Tick);
+        island.Control = i => Media.Control(i);
         menu = new MenuWindow(this, island);
         menu.Dismissed += restore => CloseMenu(restore);
         _ = island.Handle; // create the window now so the hotkey has somewhere to land

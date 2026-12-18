@@ -25,6 +25,7 @@
 - A small black island at the top of your screen shows the line being sung and lights up each word as you hear it.
 - When a song starts, the island opens for a moment to show the artwork, title and progress.
 - It sits over any app or borderless game. Clicks go straight through, and it never takes focus.
+- Rest your mouse on it and it opens down into a player with previous, play/pause and next. It won't open while a game hides or locks your cursor, and clicking it never takes focus from the window in front.
 - Put it in the centre, on the left, or hanging from the top edge like a MacBook notch.
 - It springs to the width of each line, and hides a minute after you pause.
 

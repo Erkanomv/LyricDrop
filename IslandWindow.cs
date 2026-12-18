@@ -20,6 +20,8 @@ sealed class IslandWindow : LayeredForm
     const float XW = 372, XH = 84, XR = 30, XM = 14, XART = 56;
     const float LINE_PX = 15.5f, TITLE_PX = 15, SUB_PX = 13, TIME_PX = 11;
     const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
+    const float CTRL_H = 46;                          // the playback controls row the island grows down into on hover
+    const int HOVER_MS = 250, LEAVE_MS = 350;         // rest on it this long to open; away this long to close
 
     readonly Action onHotkey, onFrame;
     readonly Spring sw = new(), sh = new();
@@ -54,6 +56,18 @@ sealed class IslandWindow : LayeredForm
     public bool Suspended;
     /// Where the capsule is on screen right now (or where it would grow from), so the panel can open out of it.
     public RectangleF Pill { get; private set; }
+    /// The playback buttons were clicked: 0 previous, 1 play/pause, 2 next.
+    public Action<int> Control;
+    bool hovering, clickable;
+    long overSince = -1, awaySince = -1;
+    Point mouse;                                       // the cursor, in this window's own coordinates
+    readonly RectangleF[] ctrl = new RectangleF[3];   // where the buttons were last drawn
+    readonly float[] press = { 1, 1, 1 };             // each button's scale: shrinks a little while held
+    int pressed = -1;
+    float playMorph = -1;                             // 0 shows play, 1 shows pause; in between while one replaces the other
+    bool shownPaused, optimisticPaused;
+    long optimisticAt = long.MinValue / 2, clock;     // a click on play/pause shows its result before Spotify confirms it
+    static readonly bool holdOpen = Environment.GetCommandLineArgs().Contains("--hover"); // --demo --hover: held open, for screenshots
     /// The artwork's colour, used as the panel's accent.
     public Color Tint => Mix(tintFrom, tint, ArtT);
 
@@ -79,6 +93,7 @@ sealed class IslandWindow : LayeredForm
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE: a click never takes focus from what's in front
         if (m.Msg == Native.WM_HOTKEY) onHotkey();
         else if (m.Msg == Native.WM_FRAME) onFrame();
         base.WndProc(ref m);
@@ -187,12 +202,14 @@ sealed class IslandWindow : LayeredForm
     {
         double nowMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
         long now = (long)nowMs;
+        clock = now;
         float dt = lastMs == 0 ? 0.016f : (float)Math.Min(0.05, (nowMs - lastMs) / 1000.0);
         lastMs = nowMs;
 
         if (pb is { Playing: true }) playingAt = now;
         if (Suspended)
         {
+            Hover(false, now); // the panel is the island now: close the controls, clicks go through again
             // the panel opens out of the island underneath: fade this last picture away on top of it (no redraw)
             if (!shown) Pill = SeedPill(mon, s);
             if (!Visible) return false;
@@ -254,6 +271,7 @@ sealed class IslandWindow : LayeredForm
         long pos = (pb?.PositionMs ?? 0) + s.OffsetMs;
         wordSync = set?.WordSync == true;
         bool banner = !compactOnly && now - trackAt < BANNER_MS && !leaving;
+        Hover(!compactOnly && shown && !leaving, now);
         var line = Held(set, pos);
         bool karaoke = !paused && line != null && line.Words.Length > 0;
         string text = karaoke ? line.Text : pb?.Title ?? "";
@@ -277,12 +295,13 @@ sealed class IslandWindow : LayeredForm
             artist ??= Bake(string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, null, subFam, FontStyle.Regular, SUB_PX * P, Theme.Secondary, false, false);
         }
 
-        if (banner != expanded) { wasExpanded = expanded; expanded = banner; morphAt = now; }
+        bool open = banner || hovering;
+        if (open != expanded) { wasExpanded = expanded; expanded = open; morphAt = now; }
 
         // ---- shape: one spring for width and height (Apple: duration 0.5 s, bounce 0.2 to expand; calmer for line widths) ----
         float textRoom = MAX_W - (M + ART + 10 + 12 + WAVE_W + M + 2);
         float compactW = Math.Clamp(M + ART + 10 + Math.Min(cur?.Width / P ?? 0, textRoom) + 12 + WAVE_W + M + 2, MIN_W, MAX_W);
-        float tw = leaving ? SEED_W : expanded ? XW : compactW, th = leaving ? H : expanded ? XH : H;
+        float tw = leaving ? SEED_W : expanded ? XW : compactW, th = leaving ? H : expanded ? (hovering ? XH + CTRL_H : XH) : H;
         // every width the island comes to rest at is a whole number of pixels, odd or even like the screen's width, so a
         // centred island's edge (and the artwork on it) rests exactly on a pixel: nothing has to snap once it stops
         float twPx = MathF.Round(tw * P);
@@ -303,7 +322,7 @@ sealed class IslandWindow : LayeredForm
 
         // ---- draw ----
         if (!moving && foldH > 0) foldW = foldH = 0; // fold finished: back to the island's own window size
-        int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 28) * P), wh = (int)((Math.Max(XH, foldH / P) + 8) * P); // room for a notch's ears
+        int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 28) * P), wh = (int)((Math.Max(XH + CTRL_H, foldH / P) + 8) * P); // room for a notch's ears
         if (((mon.Width - ww) & 1) != 0) ww++; // centred exactly, so the window's own width never shifts the island by half a pixel
         var slot = Slot(mon, s);
         int left = s.IslandLeft ? mon.Left + (int)(16 * P) : mon.Left + (mon.Width - ww) / 2;
@@ -338,8 +357,9 @@ sealed class IslandWindow : LayeredForm
         lastInA = inA;
         var clip = g.Save();
         g.SetClip(pill);
-        Busy = moving || alpha < 1 || inA < 1 || outA > 0 || swapping > 0 || ArtT < 1;
+        Busy = moving || alpha < 1 || inA < 1 || outA > 0 || swapping > 0 || ArtT < 1 || hovering; // hovered: buttons follow the cursor
         bool animating = Busy || !paused;
+        for (int i = 0; i < 3; i++) ctrl[i] = RectangleF.Empty;
         if (pb != null)
         {
             if (expanded) { DrawExpanded(g, pill, pb, inA, paused, now, dt); if (outA > 0) DrawCompact(g, pill, pos, karaoke, outA, paused, now, dt, ref animating); }
@@ -522,7 +542,117 @@ sealed class IslandWindow : LayeredForm
                 }
             }
         }
+
+        // playback controls, while hovered: they rise into place and fade in as the island grows down to them
+        float ca = a * Math.Clamp((pill.Height - XH * P) / (CTRL_H * P), 0, 1);
+        shownPaused = now - optimisticAt < 1500 ? optimisticPaused : paused;
+        float target = shownPaused ? 0 : 1;
+        playMorph = playMorph < 0 ? target : playMorph < target ? Math.Min(target, playMorph + dt / 0.22f) : Math.Max(target, playMorph - dt / 0.22f);
+        if (ca > 0.01f)
+        {
+            float cy = y + (XH + CTRL_H / 2 - 4) * P + (1 - ca) * 6 * P;
+            for (int i = 0; i < 3; i++)
+            {
+                var c = new PointF(x + XW * P / 2 + (i - 1) * 76 * P, cy);
+                float hr = (i == 1 ? 22 : 19) * P;
+                ctrl[i] = ca > 0.5f ? new RectangleF(c.X - hr, c.Y - hr, hr * 2, hr * 2) : RectangleF.Empty;
+                bool over = ctrl[i].Contains(mouse);
+                press[i] += ((pressed == i && over ? 0.86f : 1f) - press[i]) * (1 - MathF.Exp(-dt * 28));
+                if (over) using (var hb = new SolidBrush(Color.FromArgb((int)(20 * ca), 255, 255, 255))) g.FillEllipse(hb, c.X - hr, c.Y - hr, hr * 2, hr * 2);
+                float ia = ca * (over ? 1f : 0.86f); // a touch dim at rest, full white under the cursor
+                if (i != 1) Symbol(g, i, false, c, press[i], ia);
+                else
+                {
+                    float t = Ease(playMorph); // SF Symbols' replace: one shrinks and fades out as the other grows in
+                    if (t < 1) Symbol(g, 1, true, c, press[i] * (0.6f + 0.4f * (1 - t)), ia * (1 - t));
+                    if (t > 0) Symbol(g, 1, false, c, press[i] * (0.6f + 0.4f * t), ia * t);
+                }
+            }
+        }
         g.Restore(st);
+    }
+
+    /// Previous, play or pause, next: filled shapes with rounded joins, like SF Symbols' backward.fill, play.fill, pause.fill.
+    /// Previous, play or pause, next, drawn like SF Symbols' backward.fill, play.fill, pause.fill and forward.fill:
+    /// filled shapes with rounded joins, centred on c and scaled by k (pressed buttons shrink a little).
+    void Symbol(Graphics g, int i, bool play, PointF c, float k, float a)
+    {
+        if (a <= 0.01f) return;
+        var st = g.Save();
+        g.TranslateTransform(c.X, c.Y); g.ScaleTransform(k, k);
+        using var b = new SolidBrush(Color.FromArgb((int)(255 * a), 255, 255, 255));
+        using var pen = new Pen(b, 2.2f * P) { LineJoin = LineJoin.Round };
+        void Tri(float x0, float x1, float h)
+        {
+            var pts = new[] { new PointF(x0, -h), new PointF(x1, 0), new PointF(x0, h) };
+            g.FillPolygon(b, pts); g.DrawPolygon(pen, pts);
+        }
+        if (i == 1 && play) Tri(-7 * P, 10 * P, 11 * P); // sits a little right of centre, where the eye puts a triangle's middle
+        else if (i == 1)
+        {
+            float bw = 5 * P, bh = 21 * P, gap = 5.5f * P;
+            foreach (var bx in new[] { -gap / 2 - bw, gap / 2 })
+                using (var bar = Shapes.Round(new RectangleF(bx, -bh / 2, bw, bh), 1.8f * P)) g.FillPath(b, bar);
+        }
+        else { float d = i == 2 ? 1 : -1, w = 9.5f * P, h = 7.5f * P; Tri(-d * w, 0, h); Tri(0, d * w, h); }
+        g.Restore(st);
+    }
+
+    /// Opens the island with its controls when a free cursor rests on it. A game that hides the cursor or locks it to its
+    /// window never sets it off, and neither does passing over it with a button held. Clicks only land while it's open.
+    void Hover(bool allowed, long now)
+    {
+        if (holdOpen) { hovering = allowed; return; } // never takes clicks or reads the mouse
+        var cp = new Point(-1, -1);
+        bool free = allowed && CursorFree(out cp);
+        var hit = Pill; hit.Inflate(6 * P, 6 * P);
+        bool over = free && hit.Contains(cp) && (hovering || (Native.GetAsyncKeyState(0x01) & 0x8000) == 0);
+        if (over) { awaySince = -1; if (overSince < 0) overSince = now; if (now - overSince >= HOVER_MS) hovering = true; }
+        else
+        {
+            overSince = -1;
+            if (hovering && awaySince < 0) awaySince = now;
+            if (hovering && (!free || now - awaySince >= LEAVE_MS)) { hovering = false; awaySince = -1; }
+        }
+        mouse = new Point(cp.X - ScreenPos.X, cp.Y - ScreenPos.Y);
+        if (hovering != clickable && IsHandleCreated)
+        {
+            clickable = hovering;
+            long ex = Native.GetWindowLongPtr(Handle, -20).ToInt64(); // GWL_EXSTYLE
+            Native.SetWindowLongPtr(Handle, -20, (IntPtr)(clickable ? ex & ~0x20L : ex | 0x20)); // WS_EX_TRANSPARENT off while open
+        }
+    }
+
+    static bool CursorFree(out Point p)
+    {
+        p = new Point(-1, -1);
+        var ci = new Native.CURSORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.CURSORINFO>() };
+        if (!Native.GetCursorInfo(ref ci) || (ci.flags & 1) == 0) return false; // hidden: a game has the mouse
+        var vs = SystemInformation.VirtualScreen;
+        if (Native.GetClipCursor(out var r) && (r.Right - r.Left < vs.Width || r.Bottom - r.Top < vs.Height)) return false; // locked to a window
+        p = new Point(ci.ptScreenPos.X, ci.ptScreenPos.Y);
+        return true;
+    }
+
+    int Under(Point p) { for (int i = 0; i < 3; i++) if (ctrl[i].Contains(p)) return i; return -1; }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (hovering && e.Button == MouseButtons.Left) pressed = Under(e.Location);
+    }
+
+    // a button acts on release, and only if the press started on it (slide off to cancel, as on iPhone)
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        int i = Under(e.Location);
+        if (hovering && e.Button == MouseButtons.Left && i >= 0 && i == pressed)
+        {
+            if (i == 1) { optimisticPaused = !shownPaused; optimisticAt = clock; }
+            Control?.Invoke(i);
+        }
+        pressed = -1;
     }
 
     Run Time(string s)
