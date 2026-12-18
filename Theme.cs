@@ -36,6 +36,29 @@ static class Shapes
         p.CloseFigure();
         return p;
     }
+
+    /// A MacBook-style notch: a flat top on the screen's edge, rounded bottom corners, and small inward curves ("ears")
+    /// where the sides meet the edge, reaching `ear` past each side.
+    public static GraphicsPath Notch(RectangleF r, float rad, float ear)
+    {
+        var p = new GraphicsPath();
+        rad = Math.Max(0.5f, Math.Min(rad, Math.Min(r.Width / 2, r.Height)));
+        ear = Math.Max(0.5f, Math.Min(ear, r.Height - rad));
+        float d = rad * 2, e = ear * 2;
+        p.AddLine(r.X - ear, r.Y, r.Right + ear, r.Y);
+        p.AddArc(r.Right, r.Y, e, e, 270, -90);         // right ear, curving in to the side
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.AddArc(r.X - e, r.Y, e, e, 0, -90);           // left ear
+        p.CloseFigure();
+        return p;
+    }
+
+    /// The island's outline: a notch hanging from the top edge, or a free-floating capsule.
+    public static GraphicsPath Island(RectangleF r, float rad, float ear) => ear > 0 ? Notch(r, rad, ear) : Round(r, rad);
+
+    /// Corner radius and ear size for a notch of height h: the corners grow with the notch, up to cap.
+    public static (float Rad, float Ear) NotchCorners(float h, float cap, float scale) { float rad = Math.Min(h * 0.32f, cap); return (rad, Math.Min(8 * scale, rad)); }
 }
 
 /// A font from the fonts folder. Nothing is loaded until it's first drawn, so 36 fonts cost no memory until picked.

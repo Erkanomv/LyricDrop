@@ -84,7 +84,7 @@ sealed class IslandWindow : LayeredForm
     public static Rectangle Slot(Rectangle mon, Settings s)
     {
         float p = mon.Height / 1080f * s.IslandSize / 100f;
-        int top = mon.Top + (int)(10 * mon.Height / 1080f);
+        int top = s.IslandNotch ? mon.Top : mon.Top + (int)(10 * mon.Height / 1080f);
         return new Rectangle(mon.Left, top, mon.Width, (int)(H * p));
     }
 
@@ -189,7 +189,7 @@ sealed class IslandWindow : LayeredForm
             if (!shown) Pill = SeedPill(mon, s);
             if (!Visible) return false;
             RaiseTopmost(); // stay above the panel while it takes focus
-            suspendFade = Math.Max(0, suspendFade - dt / 0.16f);
+            suspendFade = Math.Max(0, suspendFade - dt / 0.1f); // gone before the panel's contents arrive
             if (suspendFade <= 0) { Hide(); suspendFade = 1; return false; }
             MoveAlpha(ScreenPos.X, ScreenPos.Y, (byte)(255 * alpha * suspendFade));
             return true;
@@ -289,7 +289,7 @@ sealed class IslandWindow : LayeredForm
 
         // ---- draw ----
         if (!moving && foldH > 0) foldW = foldH = 0; // fold finished: back to the island's own window size
-        int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 8) * P), wh = (int)((Math.Max(XH, foldH / P) + 8) * P);
+        int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 28) * P), wh = (int)((Math.Max(XH, foldH / P) + 8) * P); // room for a notch's ears
         var slot = Slot(mon, s);
         int left = s.IslandLeft ? mon.Left + (int)(16 * P) : mon.Left + (mon.Width - ww) / 2;
         var g = BeginFrame(ww, wh);
@@ -299,13 +299,18 @@ sealed class IslandWindow : LayeredForm
         float since = (now - morphAt) / 1000f;
         float swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS ? 1 : 0;
         smooth = moving || swapping > 0 || since < 0.45f;
-        float x0 = s.IslandLeft ? 3 * P : (ww - w) / 2, y0 = 2;
+        float x0 = s.IslandLeft ? 3 * P : (ww - w) / 2, y0 = s.IslandNotch ? 0 : 2;
         if (!smooth) x0 = MathF.Round(x0);
         var pill = new RectangleF(x0, y0, w, h);
-        float r = XR * P;
-        if (foldH > XH * P && h > XH * P) r += (h - XH * P) / (foldH - XH * P) * (foldR - XR * P); // corner eases from the panel's
-        r = Math.Min(h / 2, r);
-        DrawCapsule(g, pill, r, moving || ArtT < 1);
+        float r = XR * P, ear = 0;
+        if (s.IslandNotch) (r, ear) = Shapes.NotchCorners(h, foldH > 0 ? foldR : XR * P, P); // same rule as the panel's, so folds match
+        else
+        {
+            if (foldH > XH * P && h > XH * P) r += (h - XH * P) / (foldH - XH * P) * (foldR - XR * P); // corner eases from the panel's
+            r = Math.Min(h / 2, r);
+        }
+        // a notch's flat top starts above the window, so its edge row is solid black with no smoothed, see-through line
+        DrawCapsule(g, ear > 0 ? new RectangleF(pill.X, pill.Y - 3, pill.Width, pill.Height + 3) : pill, r, ear, moving || ArtT < 1);
 
         // content: the outgoing layout fades out fast, the incoming one fades and scales in once the shape is under way
         // fades start from the content's current strength: a change that interrupts another one never flashes or dips
@@ -325,8 +330,8 @@ sealed class IslandWindow : LayeredForm
             else { DrawCompact(g, pill, pos, karaoke, inA, paused, now, dt, ref animating); if (outA > 0) DrawExpanded(g, pill, pb, outA, paused, now, dt); }
         }
         g.Restore(clip);
-        EndFrame(left, slot.Top - 2, (byte)(255 * alpha));
-        Pill = new RectangleF(left + pill.X, slot.Top - 2 + pill.Y, pill.Width, pill.Height);
+        EndFrame(left, slot.Top - (int)y0, (byte)(255 * alpha));
+        Pill = new RectangleF(left + pill.X, slot.Top - (int)y0 + pill.Y, pill.Width, pill.Height);
         return animating;
     }
 
@@ -341,33 +346,37 @@ sealed class IslandWindow : LayeredForm
 
     static float Ease(float x) { x = Math.Clamp(x, 0, 1); return 1 - (1 - x) * (1 - x) * (1 - x); } // ease-out cubic
 
-    void DrawCapsule(Graphics g, RectangleF pill, float r, bool moving)
+    void DrawCapsule(Graphics g, RectangleF pill, float r, float ear, bool moving)
     {
         // settled: the capsule is identical every frame, so draw it once and copy it
         if (!moving)
         {
-            int cw = (int)Math.Ceiling(pill.Width) + 2, ch = (int)Math.Ceiling(pill.Height) + 2;
+            int m = (int)Math.Ceiling(ear) + 1, cw = (int)Math.Ceiling(pill.Width) + 2 * m, ch = (int)Math.Ceiling(pill.Height) + 2;
             if (capsule == null || capsule.Width != cw || capsule.Height != ch)
             {
                 capsule?.Dispose();
                 capsule = new Bitmap(cw, ch, PixelFormat.Format32bppPArgb);
                 using var cg = Graphics.FromImage(capsule);
                 cg.SmoothingMode = SmoothingMode.AntiAlias;
-                Capsule(cg, new RectangleF(1, 1, pill.Width, pill.Height), r, Tint);
+                Capsule(cg, new RectangleF(m, 1, pill.Width, pill.Height), r, ear, Tint);
             }
-            g.DrawImage(capsule, new Rectangle((int)pill.X - 1, (int)pill.Y - 1, capsule.Width, capsule.Height), 0, 0, capsule.Width, capsule.Height, GraphicsUnit.Pixel);
+            g.DrawImage(capsule, new Rectangle((int)pill.X - m, (int)pill.Y - 1, capsule.Width, capsule.Height), 0, 0, capsule.Width, capsule.Height, GraphicsUnit.Pixel);
         }
-        else Capsule(g, pill, r, Tint);
+        else Capsule(g, pill, r, ear, Tint);
     }
 
     /// Opaque black, plus Apple's dark-mode key line: a hairline tinted to match the content, so it reads on dark backgrounds.
-    static void Capsule(Graphics g, RectangleF r, float rad, Color tint)
+    /// A notch (ear > 0) has no line along the screen edge.
+    internal static void Capsule(Graphics g, RectangleF r, float rad, float ear, Color tint)
     {
-        using var path = Shapes.Round(r, rad);
+        using var path = Shapes.Island(r, rad, ear);
         using (var b = new SolidBrush(Color.Black)) g.FillPath(b, path);
-        using var inner = Shapes.Round(RectangleF.Inflate(r, -0.5f, -0.5f), rad - 0.5f);
+        using var inner = Shapes.Island(RectangleF.Inflate(r, -0.5f, -0.5f), rad - 0.5f, ear);
         using var pen = new Pen(Color.FromArgb(46, tint), 1f);
+        var st = g.Save();
+        if (ear > 0) g.IntersectClip(new RectangleF(r.X - ear - 2, r.Y + 1.5f, r.Width + ear * 2 + 4, r.Height));
         g.DrawPath(pen, inner);
+        g.Restore(st);
     }
 
     void DrawCompact(Graphics g, RectangleF pill, long pos, bool karaoke, float a, bool paused, long now, float dt, ref bool animating)

@@ -9,6 +9,7 @@ sealed class Settings
     public bool Island { get; set; } = true;
     public string IslandFont { get; set; } = "System";
     public bool IslandLeft { get; set; }
+    public bool IslandNotch { get; set; }   // hangs from the top edge like a MacBook notch (always centred)
     public int IslandSize { get; set; } = 100;
     public int OffsetMs { get; set; }
 
@@ -38,6 +39,7 @@ sealed class Settings
         OffsetMs = Math.Clamp(OffsetMs / 50 * 50, -5000, 5000);
         IslandFont ??= "System";
         IslandSize = Math.Clamp(IslandSize / 10 * 10, 60, 180);
+        if (IslandNotch) IslandLeft = false;
     }
 
     public static int Wrap(int v, int n) => ((v % n) + n) % n;

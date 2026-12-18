@@ -36,8 +36,8 @@ sealed class MenuWindow : LayeredForm
     string previewKey;
     RectangleF from, quit;
     float s, scroll = float.NaN;
-    int selected, listPick = -1, hoverItem = -1, inset;
-    bool keyboard, closing, handed, dirty, quitHover, listOpen, leftAtOpen;
+    int selected, listPick = -1, hoverItem = -1, inset, padX;
+    bool keyboard, closing, handed, dirty, quitHover, listOpen, leftAtOpen, notchAtOpen;
     int sizeAtOpen;
     float content, foldFrom; // how visible the contents are, and how visible they were when closing began
     long openedAt, morphAt;
@@ -55,7 +55,7 @@ sealed class MenuWindow : LayeredForm
         rows = new Row[]
         {
             new("Show island", Kind.Switch, () => S.Island ? "on" : "off", _ => S.Island = !S.Island),
-            new("Position", Kind.Segment, () => S.IslandLeft ? "Left" : "Centre", d => S.IslandLeft = d > 0, new[] { "Centre", "Left" }),
+            new("Position", Kind.Segment, () => S.IslandNotch ? "Notch" : S.IslandLeft ? "Left" : "Centre", k => { S.IslandLeft = k == 1; S.IslandNotch = k == 2; }, new[] { "Centre", "Left", "Notch" }),
             new("Size", Kind.Stepper, () => $"{S.IslandSize}%", d => S.IslandSize += d * 10),
             new("Font", Kind.Popup, () => Fonts.Get(S.IslandFont).Name, d => S.IslandFont = Fonts.Next(S.IslandFont, d)),
             new("Lyrics timing", Kind.Stepper, () => (S.OffsetMs / 1000.0).ToString("+0.00;−0.00;0.00") + " s", d => S.OffsetMs += d * 50),
@@ -70,23 +70,25 @@ sealed class MenuWindow : LayeredForm
     public void MarkDirty() => dirty = true;
 
     float Target(int i) => rows[i].Kind == Kind.Switch ? (rows[i].Value() == "on" ? 1 : 0)
-                         : rows[i].Kind == Kind.Segment ? (rows[i].Value() == rows[i].Options[1] ? 1 : 0) : 0;
+                         : rows[i].Kind == Kind.Segment ? Array.IndexOf(rows[i].Options, rows[i].Value()) : 0; // a segment's Change takes the option's index
 
     public void Show(Rectangle mon)
     {
         s = mon.Height / 1080f;
         inset = (int)(4 * s);
         from = island.Pill;
-        ww = (int)(W * s) + inset * 2; wh = (int)(PanelH * s) + inset * 2;
+        padX = (int)(10 * s); // room for a notch's ears
+        ww = (int)(W * s) + (inset + padX) * 2; wh = (int)(PanelH * s) + inset * 2;
         float cx = from.X + from.Width / 2;
-        leftAtOpen = app.S.IslandLeft; sizeAtOpen = app.S.IslandSize; content = 0;
-        wx = leftAtOpen ? (int)from.X - inset : (int)(cx - ww / 2f);
+        leftAtOpen = app.S.IslandLeft; notchAtOpen = app.S.IslandNotch; sizeAtOpen = app.S.IslandSize; content = 0;
+        wx = leftAtOpen ? (int)from.X - inset - padX : (int)(cx - ww / 2f);
         wx = Math.Clamp(wx, mon.Left, mon.Right - ww);
         wy = (int)from.Y - inset;
         Bounds = new Rectangle(wx, wy, ww, wh);
         sw.Reset(from.Width / s); sh.Reset(from.Height / s);
         for (int i = 0; i < rows.Length; i++) knob[i].Reset(Target(i));
         closing = handed = listOpen = keyboard = quitHover = false; selected = 0; hoverItem = -1; dirty = true;
+        BuildLayer(); dirty = false; // drawn now, so the first frames of the opening aren't held up by it
         openedAt = Environment.TickCount64; morphAt = Stopwatch.GetTimestamp(); lastMs = 0;
         base.Show();
         island.Suspended = true;
@@ -172,12 +174,13 @@ sealed class MenuWindow : LayeredForm
             case Keys.Space or Keys.Enter:
                 if (row.Kind == Kind.Popup) OpenList();
                 else if (row.Kind == Kind.Switch) Change(selected, 1);
-                else if (row.Kind == Kind.Segment) Change(selected, Target(selected) > 0.5f ? -1 : 1);
+                else if (row.Kind == Kind.Segment) Change(selected, ((int)Target(selected) + 1) % row.Options.Length);
                 return true;
         }
         if (d == 0) { keyboard = false; return base.ProcessCmdKey(ref msg, key); }
         // a switch or segment only changes when the arrow points the other way
-        if (row.Kind is Kind.Switch or Kind.Segment) { if (Target(selected) > 0.5f != d > 0) Change(selected, d); }
+        if (row.Kind == Kind.Segment) { int k = Math.Clamp((int)Target(selected) + d, 0, row.Options.Length - 1); if (k != (int)Target(selected)) Change(selected, k); }
+        else if (row.Kind == Kind.Switch) { if (Target(selected) > 0.5f != d > 0) Change(selected, d); }
         else Change(selected, d);
         return true;
     }
@@ -203,7 +206,7 @@ sealed class MenuWindow : LayeredForm
             selected = i;
             var row = rows[i];
             if (row.Kind == Kind.Popup) OpenList();
-            else if (row.Kind == Kind.Segment) { if (Target(i) > 0.5f != dir > 0) Change(i, dir); }
+            else if (row.Kind == Kind.Segment) { if ((int)Target(i) != dir) Change(i, dir); }
             else Change(i, e.Button == MouseButtons.Right ? -dir : dir);
             return;
         }
@@ -218,7 +221,7 @@ sealed class MenuWindow : LayeredForm
 
     // ---------------- layout ----------------
 
-    float PanelX => inset;
+    float PanelX => inset + padX;
     float EdgeR => PanelX + (W - M) * s;
     static float RowTop(int i) => ROWS_Y + i * ROW + (i > GROUP_END ? GAP : 0);
     RectangleF RowRect(int i) => new(PanelX + M * s, inset + RowTop(i) * s, (W - M * 2) * s, ROW * s);
@@ -227,7 +230,7 @@ sealed class MenuWindow : LayeredForm
     RectangleF ControlRect(int i)
     {
         float cy = RowRect(i).Y + ROW * s / 2;
-        (float w, float h) = rows[i].Kind switch { Kind.Switch => (46f, 28f), Kind.Segment => (140f, 28f), Kind.Stepper => (94f, 30f), _ => (160f, 30f) };
+        (float w, float h) = rows[i].Kind switch { Kind.Switch => (46f, 28f), Kind.Segment => (66f * rows[i].Options.Length, 28f), Kind.Stepper => (94f, 30f), _ => (160f, 30f) };
         return new RectangleF(EdgeR - w * s, cy - h * s / 2, w * s, h * s);
     }
 
@@ -244,11 +247,13 @@ sealed class MenuWindow : LayeredForm
         float since = (float)Stopwatch.GetElapsedTime(morphAt).TotalSeconds;
 
         // the island's spring: open with a little bounce; on close, head back towards the island
-        float tw = closing ? from.Width / s : W, th = closing ? from.Height / s : PanelH, bounce = closing ? 0.1f : 0.18f;
-        sw.Step(tw, dt, 0.5f, bounce); sh.Step(th, dt, 0.5f, bounce);
-        content = closing ? foldFrom * Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.08f) / 0.28f);
+        // opening grows a lot further than any island change, so it gets a slightly calmer spring
+        float tw = closing ? from.Width / s : W, th = closing ? from.Height / s : PanelH, bounce = closing ? 0.1f : 0.15f, dur = closing ? 0.5f : 0.55f;
+        sw.Step(tw, dt, dur, bounce); sh.Step(th, dt, dur, bounce);
+        // contents arrive once the island's lyric has faded off the top (0.1 s), so the two never overlap
+        content = closing ? foldFrom * Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.12f) / 0.3f);
         // the island moved while the panel was open: there's no shape to hand back to, so fade out and let it regrow there
-        bool moved = app.S.IslandLeft != leftAtOpen || app.S.IslandLeft && app.S.IslandSize != sizeAtOpen;
+        bool moved = app.S.IslandLeft != leftAtOpen || app.S.IslandNotch != notchAtOpen || app.S.IslandLeft && app.S.IslandSize != sizeAtOpen;
         float fadeOut = closing && moved ? Math.Max(0, 1 - (since - 0.08f) / 0.2f) : 1;
         if (fadeOut <= 0) { island.Regrow(); Finish(); return false; }
         for (int i = 0; i < rows.Length; i++) knob[i].Step(Target(i), dt, 0.3f, 0.12f);
@@ -258,23 +263,19 @@ sealed class MenuWindow : LayeredForm
         var g = BeginFrame(ww, wh);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
-        float w = sw.X * s, h = sh.X * s, r = Math.Min(h / 2, R * s);
+        float w = sw.X * s, h = sh.X * s, r = Math.Min(h / 2, R * s), ear = 0;
+        if (notchAtOpen) (r, ear) = Shapes.NotchCorners(h, R * s, s); // the notch's own outline, growing with it
         float x0 = leftAtOpen ? from.X - wx : (ww - w) / 2; // anchored where it opened, even if Position changes
         var shape = new RectangleF(x0, inset, w, h);
-        using (var path = Shapes.Round(shape, r))
-        {
-            using (var b = new SolidBrush(Color.Black)) g.FillPath(b, path);
-            using var inner = Shapes.Round(RectangleF.Inflate(shape, -0.5f, -0.5f), r - 0.5f);
-            using var pen = new Pen(Color.FromArgb(46, island.Tint), 1f); // Apple's key line, the same as the island's
-            g.DrawPath(pen, inner);
-            g.SetClip(path);
-        }
+        if (ear > 0) shape = new RectangleF(shape.X, shape.Y - 3, shape.Width, shape.Height + 3); // flat top past the screen edge, as the island's
+        IslandWindow.Capsule(g, shape, r, ear, island.Tint); // the island's own shape and key line
+        using (var path = Shapes.Island(shape, r, ear)) g.SetClip(path);
         if (content > 0.01f)
         {
             // laid out at full size; the opening shape uncovers it
             for (int i = 0; i < rows.Length; i++)
                 if (rows[i].Kind == Kind.Switch) DrawSwitch(g, ControlRect(i), knob[i].X, content);
-                else if (rows[i].Kind == Kind.Segment) DrawSegment(g, ControlRect(i), knob[i].X, content);
+                else if (rows[i].Kind == Kind.Segment) DrawSegment(g, ControlRect(i), knob[i].X, rows[i].Options.Length, content);
             Copy(g, layer, 0, 0, content);
             Preview(g, pb, set, content, dt);
             Wave(g, pb is { Playing: true }, content, dt);
@@ -320,11 +321,11 @@ sealed class MenuWindow : LayeredForm
         g.FillEllipse(kb, kx, rc.Y + 2 * s, k, k);
     }
 
-    void DrawSegment(Graphics g, RectangleF rc, float t, float a)
+    void DrawSegment(Graphics g, RectangleF rc, float t, int n, float a)
     {
         using (var tp = Shapes.Round(rc, rc.Height / 2)) using (var tb = new SolidBrush(Theme.A(Fill, a))) g.FillPath(tb, tp);
-        float half = rc.Width / 2;
-        var th = new RectangleF(rc.X + 2 * s + half * t, rc.Y + 2 * s, half - 4 * s, rc.Height - 4 * s);
+        float one = rc.Width / n;
+        var th = new RectangleF(rc.X + 2 * s + one * t, rc.Y + 2 * s, one - 4 * s, rc.Height - 4 * s);
         using var p = Shapes.Round(th, th.Height / 2);
         using var b = new SolidBrush(Theme.A(Thumb, a));
         g.FillPath(b, p);
@@ -451,14 +452,14 @@ sealed class MenuWindow : LayeredForm
                 hits.Add((RowRect(i), i, 1));
                 return;
             case Kind.Segment: // the track and sliding selection are drawn every frame, the words here on top
-                for (int k = 0; k < 2; k++)
+                for (int k = 0; k < row.Options.Length; k++)
                 {
-                    var seg = new RectangleF(rc.X + k * rc.Width / 2, rc.Y, rc.Width / 2, rc.Height);
+                    var seg = new RectangleF(rc.X + k * rc.Width / row.Options.Length, rc.Y, rc.Width / row.Options.Length, rc.Height);
                     bool sel = row.Value() == row.Options[k];
                     var fam = sel ? Fonts.UiBold : Fonts.UiRegular;
                     float w = g.MeasureString(row.Options[k], F(fam, 13), PointF.Empty, StringFormat.GenericTypographic).Width;
                     Say(g, row.Options[k], fam, 13, seg.X + (seg.Width - w) / 2, cy - 9 * s, Color.White);
-                    hits.Add((seg, i, k == 1 ? 1 : -1));
+                    hits.Add((seg, i, k));
                 }
                 return;
             case Kind.Stepper: // one capsule, − and + halves split by a hairline; the value sits to its left
