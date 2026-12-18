@@ -65,7 +65,11 @@ Settings open out of the island and fold back into it when you close them.
 
 **Insert does nothing?** Another app has the Insert key. Open settings from the tray icon instead.
 
-**Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, and the title and artist to Apple's iTunes Search to find artwork. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
+**More lyric sources (experimental).** Tick it in the tray menu. When LRCLIB only has line timing for a song, or nothing, LyricDrop also asks NetEase Cloud Music for word-timed lyrics, where every line and every word has a start and an end. In a test of five popular songs that only had line timing on LRCLIB, it found word timing for two.
+
+**Credits and watermarks are left out.** Lines that aren't sung, like "Lyrics by …", "作词 : …", "Artist - Title", "Synced by …" or a website's address, are dropped from every source.
+
+**Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, the title and artist to Apple's iTunes Search to find artwork, and, with More lyric sources on, the title and artist to NetEase. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
 
 **Performance.** Under 1 % CPU in Task Manager while lyrics play, nothing while idle, and about 20 MB of memory.
 

@@ -11,6 +11,14 @@ static class Program
     {
         Log.Start();
         if (args.Contains("--selftest")) return Lyrics.SelfTest();
+        // --lookup "Artist" "Title" seconds [--more]: one lyrics lookup, logged as counts only (for testing sources)
+        if (args.Length >= 4 && args[0] == "--lookup")
+        {
+            var t = new Playback(args[2], args[1], "", long.Parse(args[3]) * 1000, true, 0, 0);
+            var set = Lyrics.FetchAsync(t, args.Contains("--more")).GetAwaiter().GetResult();
+            Log.Write(set == null ? "lookup: none" : $"lookup: {set.Source}, {(set.WordSync ? "word" : "line")} sync, {set.Lines.Length} lines, {set.Lines.Sum(l => l.Words.Length)} words, ends {set.Lines.Count(l => l.End > l.Start)}/{set.Lines.Length}");
+            return 0;
+        }
 
         using var single = new Mutex(true, "LyricDrop.SingleInstance", out bool first);
         if (!first) return 0;
@@ -74,6 +82,9 @@ sealed class App : ApplicationContext
         if (!demo) Autostart.Refresh();
         tray.ContextMenuStrip = new ContextMenuStrip();
         tray.ContextMenuStrip.Items.Add("Settings…", null, (_, _) => ToggleMenu());
+        var moreItem = new ToolStripMenuItem("More lyric sources (experimental)") { CheckOnClick = true, Checked = S.MoreSources }; // more sources (experimental)
+        moreItem.CheckedChanged += (_, _) => { S.MoreSources = moreItem.Checked; S.Changed(); cache.Clear(); trackKey = null; }; // more sources (experimental): look the song up again
+        tray.ContextMenuStrip.Items.Add(moreItem); // more sources (experimental)
         tray.ContextMenuStrip.Items.Add("Quit LyricDrop", null, (_, _) => Quit());
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleMenu(); };
 
@@ -136,7 +147,7 @@ sealed class App : ApplicationContext
         await Task.Delay(300); // Spotify sometimes reports the new title before the new length
         var cur = Media.Current ?? pb;
         if (cur.Key != key) return; // skipped on already: that song's own lookup takes over (and caches under its own name)
-        var found = await Task.Run(() => Lyrics.FetchAsync(cur));
+        var found = await Task.Run(() => Lyrics.FetchAsync(cur, S.MoreSources));
         if (cache.Count > 30) cache.Clear();
         if (found != null) cache[key] = found; // misses are retried next time the song comes up
         if (key != trackKey) return;

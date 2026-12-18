@@ -25,7 +25,42 @@ static class Lyrics
 
     static string E(string s) => Uri.EscapeDataString(s ?? "");
 
-    public static async Task<LyricSet> FetchAsync(Playback t)
+    public static async Task<LyricSet> FetchAsync(Playback t, bool more = false)
+    {
+        var set = await LrcLibAsync(t);
+        if (more && set?.WordSync != true) set = await NetEase.FetchAsync(t) ?? set; // more sources (experimental)
+        return Clean(set, t);
+    }
+
+    // ---------- lines that aren't sung ----------
+
+    // credits like "Lyrics by …", "Written by …", "作词 : …", "Producer: …"
+    static readonly Regex CreditRx = new(@"^\s*[\[(（【]?\s*(?:(?:作词|作曲|编曲|制作人|制作|监制|混音|母带|和声|录音|出品|发行|词|曲)\s*[:：]|(?:lyrics?|music|words|written|composed|composer|lyricist|produced|producer|arranged|arranger|mixed|mastered|recorded|engineered|vocals|synced|sync|timed|timing|transcribed|transcription|lrc|subtitles?|edited|uploaded|created|provided|source)\b[^:：]{0,20}(?:[:：]|\b(?:by|from)\b))",
+        RegexOptions.IgnoreCase);
+    // watermarks: web addresses, copyright marks, lyric sites and apps, sign-offs
+    static readonly Regex MarkRx = new(@"https?://|www\.|\.(?:com|net|org|ru|cn|io|me|tv|info|co)\b|©|℗|\(c\)\s*\d{4}|rentanadviser|megalobiz|lyricsify|musixmatch|lrclib|netease|网易云|qq音乐|kugou|酷狗|azlyrics|genius\.|^\s*(?:enjoy|thanks? for (?:listening|watching))\W*$",
+        RegexOptions.IgnoreCase);
+
+    /// Drops lines that aren't sung: credits, "Artist - Title" headers, and the watermarks some files carry
+    /// (a site's address, "Synced by …"), wherever in the song they are.
+    public static LyricSet Clean(LyricSet set, Playback t)
+    {
+        if (set == null) return null;
+        var keep = set.Lines.Where(l => !NotSung(l.Text, t)).ToArray();
+        if (keep.Length < set.Lines.Length) Log.Write($"lyrics: dropped {set.Lines.Length - keep.Length} credit or watermark lines");
+        return keep.Length == set.Lines.Length ? set : keep.Length == 0 ? null : set with { Lines = keep };
+    }
+
+    static bool NotSung(string text, Playback t)
+    {
+        if (CreditRx.IsMatch(text) || MarkRx.IsMatch(text)) return true;
+        // a header naming both the artist and the song ("Artist - Title", "Title by Artist")
+        static string Plain(string x) => Regex.Replace((x ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim();
+        string n = Plain(text), title = Norm(t?.Title), artist = Norm(t?.Artist);
+        return title.Length > 0 && artist.Length > 0 && n.Contains(title) && n.Contains(artist) && n.Length <= title.Length + artist.Length + 6;
+    }
+
+    static async Task<LyricSet> LrcLibAsync(Playback t)
     {
         var sw = Stopwatch.StartNew();
         try
@@ -159,7 +194,7 @@ static class Lyrics
 
     // Word items may be syllables: a piece with no trailing space joins the next piece into one shown word.
     // Many files give words only a start: such a word lasts until the next one starts, and the last until the line ends.
-    static Line MakeLine(string text, long start, long end, List<(string Text, long Start, long End)> parts)
+    internal static Line MakeLine(string text, long start, long end, List<(string Text, long Start, long End)> parts)
     {
         for (int i = 0; i < parts.Count; i++)
             if (parts[i].End <= parts[i].Start)
@@ -317,6 +352,15 @@ static class Lyrics
               "the fill sweeps continuously from word start to word start, a little ahead with word timing");
 
         Log.Write(fails == 0 ? "SELFTEST PASS" : $"SELFTEST {fails} failed");
+        var yrc = NetEase.ParseYrc("{\"t\":0,\"c\":[{\"tx\":\"credit\"}]}\n[1000,2000](1000,500,0)Hello (1500,500,0)bright (2000,1000,0)morning\n[4000,1000](4000,1000,0)again"); // more sources (experimental)
+        Check(yrc.Length == 2 && yrc[0].Words.Length == 3 && yrc[0].Words[1].Start == 1500 && yrc[0].Words[1].End == 2000 && yrc[0].End == 3000, "yrc word and line times"); // more sources (experimental)
+
+        var song = new Playback("City Lights", "Nova Lane", "", 200_000, true, 0, 0);
+        string[] notSung = { "Lyrics by Someone", "作词 : 某人", "Nova Lane - City Lights", "Synced by lrcfan", "Visit www.example.com for more", "Producer: A. Person", "(c) 2024 Label", "Enjoy!" };
+        string[] sung = { "We ride by the river", "Written in the sky", "City lights are calling", "Made by the morning", "Music in my head" };
+        foreach (var x in notSung) Check(NotSung(x, song), "credit dropped: " + x);
+        foreach (var x in sung) Check(!NotSung(x, song), "sung line kept: " + x);
+
         return fails;
     }
 }
