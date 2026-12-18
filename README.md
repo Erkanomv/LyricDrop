@@ -22,25 +22,25 @@
 
 ## What it does
 
-- Shows the line being sung in a small black island at the top of your screen, and lights up each word as it's sung.
-- Opens for a moment when a song starts, with the artwork, title and progress.
-- Works over any app or borderless game. Clicks go straight through it, and it never takes focus.
-- Sits in the centre, on the left, or hangs from the top edge like a MacBook notch.
-- Resizes to fit each line with a smooth spring, and hides a minute after you pause.
+- A small black island at the top of your screen shows the line being sung and lights up each word as you hear it.
+- When a song starts, the island opens for a moment to show the artwork, title and progress.
+- It sits over any app or borderless game. Clicks go straight through, and it never takes focus.
+- Put it in the centre, on the left, or hanging from the top edge like a MacBook notch.
+- It springs to the width of each line, and hides a minute after you pause.
 
 ## Get started
 
 1. Download `LyricDrop.exe` and run it. The first time, Windows may offer to install the .NET 9 Desktop Runtime.
-2. Play a song in Spotify. The island appears and follows along.
+2. Play a song in Spotify, and the island appears.
 3. Press **Insert** to open settings, or click the tray icon.
 
-Windows may say it protected your PC, because the app isn't signed. Click **More info**, then **Run anyway**.
+The app isn't signed, so Windows may say it protected your PC. Click **More info**, then **Run anyway**.
 
 <img src="docs/settings.gif" width="300" align="right" alt="Insert opens the island into settings and folds it back">
 
 ### Settings
 
-Settings open out of the island itself and fold back into it when you close them.
+Settings open out of the island and fold back into it when you close them.
 
 | Setting | What it does |
 |---|---|
@@ -59,15 +59,15 @@ Settings open out of the island itself and fold back into it when you close them
 
 ## Good to know
 
-**Games.** LyricDrop is an ordinary see-through window. It never touches game files or memory and doesn't inject into anything. Exclusive full screen hides every overlay, so set games to borderless or windowed full screen.
+**Games.** LyricDrop is an ordinary see-through window. It doesn't touch game files or memory, and it doesn't inject into anything. Exclusive full screen hides every overlay, so set games to borderless or windowed full screen.
 
-**No lyrics for a song?** Lyrics come from [LRCLIB](https://lrclib.net), a free community database. When a song isn't there, the island shows its title instead. Anyone can add lyrics on LRCLIB.
+**No lyrics for a song?** Lyrics come from [LRCLIB](https://lrclib.net), a free community database. If a song isn't there, the island shows its title, and you can add the lyrics on LRCLIB yourself.
 
 **Insert does nothing?** Another app has the Insert key. Open settings from the tray icon instead.
 
-**Privacy.** To find lyrics, LyricDrop sends the song's title, artist, album and length to LRCLIB. To find artwork, it sends the title and artist to Apple's iTunes Search. Nothing else leaves your PC, and there's no account. Settings and a log live in `%APPDATA%\LyricDrop`.
+**Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, and the title and artist to Apple's iTunes Search to find artwork. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
 
-**Performance.** No CPU at all while idle. While lyrics play it uses about 3 to 4 % of one CPU core and around 20 MB of memory.
+**Performance.** Under 1 % CPU in Task Manager while lyrics play, nothing while idle, and about 20 MB of memory.
 
 **Uninstall.** Switch off Open at login and quit, then delete `LyricDrop.exe` and the `%APPDATA%\LyricDrop` folder.
 
