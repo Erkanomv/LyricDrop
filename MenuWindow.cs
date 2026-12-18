@@ -1,3 +1,4 @@
+// The settings panel: opens out of the island, uses Apple-style controls, and hands the shape back when it closes.
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
