@@ -39,6 +39,8 @@ sealed class IslandWindow : LayeredForm
     long artAt;                            // when the artwork last changed: old and new cross-fade
     const int ART_FADE_MS = 450;
     bool smooth;                           // something is moving this frame: place images at sub-pixel positions
+    bool geoMoving;                        // the island's shape itself is moving (the artwork only moves then)
+    bool hMoving;                          // only its height is moving (text rows move then)
     float suspendFade = 1;
     (float W, float H, float VW, float VH, float R)? handBack;
     float foldW, foldH, foldR;             // the panel's size and corner while it folds back into the island
@@ -81,10 +83,10 @@ sealed class IslandWindow : LayeredForm
         base.WndProc(ref m);
     }
 
-    /// Where the island's top edge sits and how tall the compact island is, for placing the menu under it.
     /// Something besides the lyric fill is moving (shape, fades, line swap, artwork), which deserves the full frame rate.
     public bool Busy { get; private set; }
 
+    /// Where the island's top edge sits and how tall the compact island is.
     public static Rectangle Slot(Rectangle mon, Settings s)
     {
         float p = mon.Height / 1080f * s.IslandSize / 100f;
@@ -102,23 +104,24 @@ sealed class IslandWindow : LayeredForm
         public void Dispose() { Lit?.Dispose(); Dim?.Dispose(); Blur?.Dispose(); }
     }
 
+    /// Where each word starts and how wide it is, words separated by one space.
+    static (float[] X, float[] W, float Width) WordLayout(string[] words, Font font, Graphics mg)
+    {
+        mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        var fmt = StringFormat.GenericTypographic;
+        float space = mg.MeasureString("a a", font, PointF.Empty, fmt).Width - mg.MeasureString("aa", font, PointF.Empty, fmt).Width, x = 0;
+        var xs = new float[words.Length]; var ws = new float[words.Length];
+        for (int i = 0; i < words.Length; i++) { xs[i] = x; ws[i] = mg.MeasureString(words[i], font, PointF.Empty, fmt).Width; x += ws[i] + space; }
+        return (xs, ws, x - space);
+    }
+
     internal static Run Bake(string value, Line line, FontFamily fam, FontStyle style, float px, Color color, bool karaoke, bool blur)
     {
         var words = line != null ? line.Words.Select(w => w.Text).ToArray() : new[] { value };
         using var font = new Font(fam, px, style, GraphicsUnit.Pixel);
         var t = new Run { Value = value, Line = line, X = new float[words.Length], W = new float[words.Length], Pad = (int)Math.Ceiling(px * 0.5f) };
         var fmt = StringFormat.GenericTypographic;
-        using (var mb = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(mb))
-        {
-            mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float space = mg.MeasureString("a a", font, PointF.Empty, fmt).Width - mg.MeasureString("aa", font, PointF.Empty, fmt).Width, x = 0;
-            for (int i = 0; i < words.Length; i++)
-            {
-                t.X[i] = x; t.W[i] = mg.MeasureString(words[i], font, PointF.Empty, fmt).Width;
-                x += t.W[i] + space;
-            }
-            t.Width = x - space;
-        }
+        using (var mb = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(mb)) (t.X, t.W, t.Width) = WordLayout(words, font, mg);
         // middle of the capitals, measured from the top of the line box, so text centres optically, not by its box
         using (var path = new GraphicsPath())
         {
@@ -279,9 +282,15 @@ sealed class IslandWindow : LayeredForm
         float textRoom = MAX_W - (M + ART + 10 + 12 + WAVE_W + M + 2);
         float compactW = Math.Clamp(M + ART + 10 + Math.Min(cur?.Width / P ?? 0, textRoom) + 12 + WAVE_W + M + 2, MIN_W, MAX_W);
         float tw = leaving ? SEED_W : expanded ? XW : compactW, th = leaving ? H : expanded ? XH : H;
+        // every width the island comes to rest at is a whole number of pixels, odd or even like the screen's width, so a
+        // centred island's edge (and the artwork on it) rests exactly on a pixel: nothing has to snap once it stops
+        float twPx = MathF.Round(tw * P);
+        if ((((int)twPx - mon.Width) & 1) != 0) twPx += 1;
+        tw = twPx / P;
         bool morphing = now - morphAt < 700;
         float dur = morphing ? 0.5f : 0.42f, bounce = morphing ? 0.2f : 0.1f;
-        bool moving = sw.Step(tw, dt, dur, bounce) | sh.Step(th, dt, dur, bounce);
+        bool wMove = sw.Step(tw, dt, dur, bounce), hMove = sh.Step(th, dt, dur, bounce), moving = wMove || hMove;
+        geoMoving = moving; hMoving = hMove;
 
         alpha = leaving ? (sw.X < SEED_W + 30 ? Math.Max(0, alpha - dt / 0.15f) : alpha) : Math.Min(1, alpha + dt / 0.12f);
         if (leaving && alpha <= 0)
@@ -294,6 +303,7 @@ sealed class IslandWindow : LayeredForm
         // ---- draw ----
         if (!moving && foldH > 0) foldW = foldH = 0; // fold finished: back to the island's own window size
         int ww = (int)((Math.Max(Math.Max(XW, MAX_W), foldW / P) + 28) * P), wh = (int)((Math.Max(XH, foldH / P) + 8) * P); // room for a notch's ears
+        if (((mon.Width - ww) & 1) != 0) ww++; // centred exactly, so the window's own width never shifts the island by half a pixel
         var slot = Slot(mon, s);
         int left = s.IslandLeft ? mon.Left + (int)(16 * P) : mon.Left + (mon.Width - ww) / 2;
         var g = BeginFrame(ww, wh);
@@ -303,8 +313,7 @@ sealed class IslandWindow : LayeredForm
         float since = (now - morphAt) / 1000f;
         float swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS ? 1 : 0;
         smooth = moving || swapping > 0 || since < 0.45f;
-        float x0 = s.IslandLeft ? 3 * P : (ww - w) / 2, y0 = s.IslandNotch ? 0 : 2;
-        if (!smooth) x0 = MathF.Round(x0);
+        float x0 = s.IslandLeft ? MathF.Round(3 * P) : (ww - w) / 2, y0 = s.IslandNotch ? 0 : 2;
         var pill = new RectangleF(x0, y0, w, h);
         float r = XR * P, ear = 0;
         if (s.IslandNotch) (r, ear) = Shapes.NotchCorners(h, foldH > 0 ? foldR : XR * P, P); // same rule as the panel's, so folds match
@@ -387,13 +396,14 @@ sealed class IslandWindow : LayeredForm
     void DrawCompact(Graphics g, RectangleF pill, long pos, bool karaoke, float a, bool paused, long now, float dt, ref bool animating)
     {
         if (a <= 0.01f || cur == null) return;
-        float cy = pill.Y + Math.Min(pill.Height, H * P) / 2, m = M * P;
-        // even margins: the artwork sits as far from the top as from the side
-        DrawArt(g, artSmall, oldSmall, pill.X + m, cy - ART * P / 2, ART * P, ART_R * P, a);
+        float cy = pill.Y + Math.Min(pill.Height, H * P) / 2, m = MathF.Round(M * P);
+        // even margins: the artwork sits as far from the top as from the side; on whole pixels whenever the shape is still
+        float artY = pill.Y + MathF.Round((H * P - ART * P) / 2) + (Math.Min(pill.Height, H * P) - H * P) / 2;
+        DrawArt(g, artSmall, oldSmall, pill.X + m, artY, ART * P, ART_R * P, a);
         float wx = pill.Right - (M + 2 + WAVE_W) * P;
         DrawWave(g, wx, cy, a, paused, now, dt);
 
-        float tx = pill.X + m + ART * P + 10 * P, viewW = wx - 12 * P - tx;
+        float tx = pill.X + MathF.Round(m + ART * P + 10 * P), viewW = wx - 12 * P - tx;
         if (viewW < 4) return;
         var st = g.Save();
         g.IntersectClip(new RectangleF(tx, pill.Y, viewW, pill.Height));
@@ -401,15 +411,15 @@ sealed class IslandWindow : LayeredForm
         if (swap < 1 && prev != null)
         {
             // content replace: the old line rises, softens and fades; the new one rises in from below and sharpens
-            float py = cy - prev.CapMid + (prevOff - swap) * lift, pxx = tx + Center(prev, viewW);
+            float py = Base(cy, prev) + (prevOff - swap) * lift, pxx = CenterX(prev, tx, viewW);
             Blit(g, prev, prev.Lit, pxx, py, a * prevFrom * (1 - swap) * (1 - swap));
             Blit(g, prev, prev.Blur, pxx, py, a * prevFrom * 2 * swap * (1 - swap));
         }
-        float ny = cy - cur.CapMid + (1 - swap) * lift, sharp = swap * swap, soft = 2 * swap * (1 - swap);
+        float ny = Base(cy, cur) + (1 - swap) * lift, sharp = swap * swap, soft = 2 * swap * (1 - swap);
         if (karaoke) Karaoke(g, cur, pos, tx, viewW, ny, a, sharp, soft, dt);
         else
         {
-            float x = tx + Center(cur, viewW);
+            float x = CenterX(cur, tx, viewW);
             if (cur.Width > viewW) { x = tx - Marquee(now, cur.Width - viewW); animating = true; }
             Blit(g, cur, cur.Lit, x, ny, a * sharp);
             Blit(g, cur, cur.Blur, x, ny, a * soft);
@@ -417,7 +427,11 @@ sealed class IslandWindow : LayeredForm
         g.Restore(st);
     }
 
-    static float Center(Run t, float viewW) => Math.Max(0, (viewW - t.Width) / 2);
+    /// A short line centred between the artwork and the waveform. That middle is the island's own centre, which stays put
+    /// while a centred island resizes, so the text doesn't drift and then settle: it's placed on a whole pixel and stays.
+    static float CenterX(Run t, float tx, float viewW) => t.Width <= viewW ? MathF.Round(tx + (viewW - t.Width) / 2) : tx;
+    /// A line's resting top, on a whole pixel, so a line that slides in stops exactly where it is then drawn sharp.
+    float Base(float cy, Run t) => hMoving ? cy - t.CapMid : MathF.Round(cy - t.CapMid);
 
     /// Where the sung part ends, in pixels from the start of the text. One continuous sweep pinned to the word times: the
     /// edge is at the start of each word exactly when that word starts, and moves steadily on to the next word's start,
@@ -441,7 +455,7 @@ sealed class IslandWindow : LayeredForm
         float lit = LitX(t, pos, wordSync);
         float target = t.Width <= viewW ? 0 : Math.Clamp(lit - viewW * 0.45f, 0, t.Width - viewW);
         scroll = float.IsNaN(scroll) ? target : scroll + (target - scroll) * (1 - (float)Math.Exp(-6 * dt));
-        float x = tx + (t.Width <= viewW ? Center(t, viewW) : -(float)Math.Round(scroll));
+        float x = t.Width <= viewW ? CenterX(t, tx, viewW) : tx - (float)Math.Round(scroll);
         float edge = 5 * P;
         Blit(g, t, t.Dim, x, y, a * sharp, lit + edge);
         Blit(g, t, t.Lit, x, y, a * sharp, float.MinValue, lit);
@@ -453,7 +467,7 @@ sealed class IslandWindow : LayeredForm
     void DrawExpanded(Graphics g, RectangleF pill, Playback pb, float a, bool paused, long now, float dt)
     {
         if (a <= 0.01f || title == null) return;
-        float m = XM * P, art = XART * P;
+        float m = MathF.Round(XM * P), art = XART * P;
         // scaled in from 96 %, around the island's centre, as the enlarged version of the compact layout
         var st = g.Save();
         if (a < 1)
@@ -465,7 +479,7 @@ sealed class IslandWindow : LayeredForm
         float x = pill.X + (pill.Width - XW * P) / 2, y = pill.Y + Math.Min(0, (pill.Height - XH * P) / 2); // lay out at full size
         // concentric: the artwork's corner radius is the island's radius minus the margin
         DrawArt(g, artBig, oldBig, x + m, y + m, art, (XR - XM) * P, a);
-        float tx = x + m + art + 12 * P, right = x + XW * P - m - 4 * P;
+        float tx = x + MathF.Round(m + art + 12 * P), right = x + MathF.Round(XW * P - m - 4 * P);
         DrawWave(g, right - WAVE_W * P, y + m + 9 * P, a, paused, now, dt);
         var clip = g.Save();
         g.IntersectClip(new RectangleF(tx, y, right - WAVE_W * P - 10 * P - tx, XH * P));
@@ -473,11 +487,11 @@ sealed class IslandWindow : LayeredForm
         float sw2 = Ease((now - trackAt) / (float)SWAP_MS), lift = 6 * P * (1 - sw2);
         if (sw2 < 1 && prevTitle != null)
         {
-            Blit(g, prevTitle, prevTitle.Lit, tx, y + m + 9 * P - prevTitle.CapMid - 6 * P * sw2, a * (1 - sw2));
-            if (prevArtist != null) Blit(g, prevArtist, prevArtist.Lit, tx, y + m + 27 * P - prevArtist.CapMid - 6 * P * sw2, a * (1 - sw2));
+            Blit(g, prevTitle, prevTitle.Lit, tx, y + MathF.Round(m + 9 * P - prevTitle.CapMid) - 6 * P * sw2, a * (1 - sw2));
+            if (prevArtist != null) Blit(g, prevArtist, prevArtist.Lit, tx, y + MathF.Round(m + 27 * P - prevArtist.CapMid) - 6 * P * sw2, a * (1 - sw2));
         }
-        Blit(g, title, title.Lit, tx, y + m + 9 * P - title.CapMid + lift, a * sw2);
-        Blit(g, artist, artist.Lit, tx, y + m + 27 * P - artist.CapMid + lift, a * sw2);
+        Blit(g, title, title.Lit, tx, y + MathF.Round(m + 9 * P - title.CapMid) + lift, a * sw2);
+        Blit(g, artist, artist.Lit, tx, y + MathF.Round(m + 27 * P - artist.CapMid) + lift, a * sw2);
         g.Restore(clip);
 
         // progress: elapsed, a capsule track, remaining, on one row level with the artwork's lower edge
@@ -533,8 +547,10 @@ sealed class IslandWindow : LayeredForm
     void DrawArt(Graphics g, Bitmap img, Bitmap old, float x, float y, float size, float rad, float a)
     {
         float t = ArtT;
+        bool was = smooth; smooth = geoMoving;
         if (t < 1) OneArt(g, old, x, y, size, rad, a);
         OneArt(g, img, x, y, size, rad, a * Ease(t));
+        smooth = was;
     }
 
     void OneArt(Graphics g, Bitmap img, float x, float y, float size, float rad, float a)
@@ -590,7 +606,14 @@ sealed class IslandWindow : LayeredForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        using var scaled = new Bitmap(src, size, size);
+        // shrunk with good filtering: 256 px down to 24 px with the default filter looks jaggy
+        using var scaled = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        using (var sg = Graphics.FromImage(scaled))
+        {
+            sg.InterpolationMode = InterpolationMode.HighQualityBicubic; sg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using var wrap = new ImageAttributes(); wrap.SetWrapMode(WrapMode.TileFlipXY); // no dark fringe at the edges
+            sg.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, wrap);
+        }
         using var tb = new TextureBrush(scaled, WrapMode.Clamp);
         using var path = Shapes.Round(new RectangleF(0, 0, size, size), rad);
         g.FillPath(tb, path);
