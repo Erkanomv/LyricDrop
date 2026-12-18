@@ -26,4 +26,11 @@
     <None Include="LyricDrop.ico;LyricDrop-white.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- made lyrics (experimental): recording what plays, and Whisper speech recognition -->
+    <PackageReference Include="NAudio.Wasapi" Version="22.0.0" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
+  </ItemGroup>
+
 </Project>

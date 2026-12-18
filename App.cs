@@ -49,6 +49,7 @@ sealed class App : ApplicationContext
 
     string trackKey;
     LyricSet lyrics;
+    LyricMaker maker; // made lyrics (experimental)
     bool searching;
     readonly Dictionary<string, LyricSet> cache = new();
     IntPtr prevForeground;
@@ -74,6 +75,10 @@ sealed class App : ApplicationContext
         if (!demo) Autostart.Refresh();
         tray.ContextMenuStrip = new ContextMenuStrip();
         tray.ContextMenuStrip.Items.Add("Settings…", null, (_, _) => ToggleMenu());
+        var makeItem = new ToolStripMenuItem("Make lyrics for songs without (experimental)") { CheckOnClick = true, Checked = S.MakeLyrics }; // made lyrics (experimental)
+        makeItem.CheckedChanged += (_, _) => { S.MakeLyrics = makeItem.Checked; S.Changed(); SetMaker(); }; // made lyrics (experimental)
+        tray.ContextMenuStrip.Items.Add(makeItem); // made lyrics (experimental)
+        SetMaker(); // made lyrics (experimental)
         tray.ContextMenuStrip.Items.Add("Quit LyricDrop", null, (_, _) => Quit());
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleMenu(); };
 
@@ -84,7 +89,8 @@ sealed class App : ApplicationContext
     }
 
     public string LyricStatus =>
-        searching ? "Looking for lyrics…"
+        maker?.Status != null ? maker.Status // made lyrics (experimental)
+        : searching ? "Looking for lyrics…"
         : lyrics == null ? "No synced lyrics for this song"
         : lyrics.WordSync ? $"Word-synced lyrics from {lyrics.Source}"
         : $"Line-synced lyrics from {lyrics.Source}";
@@ -122,6 +128,7 @@ sealed class App : ApplicationContext
         trackKey = pb?.Key;
         lyrics = null;
         searching = false;
+        maker?.Listen(null); // made lyrics (experimental): what was recorded of the last song goes for a listen
         if (pb == null || string.IsNullOrWhiteSpace(pb.Title)) return;
         if (demo)
         {
@@ -129,7 +136,12 @@ sealed class App : ApplicationContext
             lyrics = a.Contains("--long") ? null : a.Contains("--fast") ? FastSet : DemoSet; // --long: no lyrics, so the title shows
             return;
         }
-        if (cache.TryGetValue(trackKey, out var hit)) { lyrics = hit; return; }
+        if (cache.TryGetValue(trackKey, out var hit))
+        {
+            lyrics = hit;
+            maker?.Listen(hit.Source == "this PC" && !LyricMaker.Complete(pb) ? pb : null); // made lyrics (experimental)
+            return;
+        }
 
         string key = trackKey;
         searching = true;
@@ -137,11 +149,13 @@ sealed class App : ApplicationContext
         var cur = Media.Current ?? pb;
         if (cur.Key != key) return; // skipped on already: that song's own lookup takes over (and caches under its own name)
         var found = await Task.Run(() => Lyrics.FetchAsync(cur));
+        found ??= LyricMaker.Load(cur); // made lyrics (experimental): lyrics made on an earlier play, when LRCLIB has none
         if (cache.Count > 30) cache.Clear();
         if (found != null) cache[key] = found; // misses are retried next time the song comes up
         if (key != trackKey) return;
         lyrics = found;
         searching = false;
+        maker?.Listen(found == null || found.Source == "this PC" && !LyricMaker.Complete(cur) ? cur : null); // made lyrics (experimental)
         if (menu.Visible) menu.MarkDirty();
     }
 
@@ -207,8 +221,15 @@ sealed class App : ApplicationContext
         if (restoreFocus && prevForeground != IntPtr.Zero && Native.IsWindow(prevForeground)) Native.SetForegroundWindow(prevForeground);
     }
 
+    void SetMaker() // made lyrics (experimental)
+    {
+        if (S.MakeLyrics && !demo) maker ??= new LyricMaker(() => Media.Current);
+        else { maker?.Dispose(); maker = null; }
+    }
+
     public void Quit()
     {
+        maker?.Dispose(); // made lyrics (experimental)
         Native.UnregisterHotKey(island.Handle, 1);
         tray.Visible = false;
         timer.Stop();

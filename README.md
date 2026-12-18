@@ -65,6 +65,8 @@ Settings open out of the island and fold back into it when you close them.
 
 **Insert does nothing?** Another app has the Insert key. Open settings from the tray icon instead.
 
+**Make lyrics (experimental).** Tick it in the tray menu. When a song has no lyrics on LRCLIB, LyricDrop records what's playing, and when the song ends, the Whisper speech model listens to it on your PC and writes the lyrics with word timings. The next time you play that song, they're shown like any word-synced lyrics. The first time, it downloads the model (about 550 MB) from Hugging Face. The listen takes about 1.7 times the song's length, at low priority. The audio never leaves your PC. The made lyrics are kept in `%APPDATA%\LyricDrop\made`, and if you make that folder a clone of your own private git repo, LyricDrop commits and pushes each new song to it.
+
 **Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, and the title and artist to Apple's iTunes Search to find artwork. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
 
 **Performance.** Under 1 % CPU in Task Manager while lyrics play, nothing while idle, and about 20 MB of memory.

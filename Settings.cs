@@ -12,6 +12,7 @@ sealed class Settings
     public bool IslandNotch { get; set; }   // hangs from the top edge like a MacBook notch (always centred)
     public int IslandSize { get; set; } = 100;
     public int OffsetMs { get; set; }
+    public bool MakeLyrics { get; set; } // made lyrics (experimental)
 
     [JsonIgnore] public int Version { get; private set; }
 
