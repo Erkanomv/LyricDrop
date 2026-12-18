@@ -1,5 +1,5 @@
-# Builds LyricDrop.exe (one file, fonts and icons inside) and attaches it to a GitHub release.
-# Release: push a tag like v1.0.1. A manual run (Actions tab) builds the exe as a download without releasing.
+# Release workflow: push a tag like v1.0.1 and GitHub builds LyricDrop.exe (one file, fonts and icons inside),
+# runs the self-test and attaches the exe to a new release. A manual run (Actions tab) builds the exe without releasing.
 name: Release
 
 on:
