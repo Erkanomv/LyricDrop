@@ -1,3 +1,4 @@
+# Build output (bin, obj) and published copies of the app (app, out)
 bin/
 obj/
 app/
