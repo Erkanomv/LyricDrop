@@ -1,3 +1,4 @@
+// The Dynamic Island: draws the capsule, the artwork and the sung line, and animates every change with springs.
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
