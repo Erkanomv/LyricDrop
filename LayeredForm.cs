@@ -1,3 +1,4 @@
+// Base for LyricDrop's see-through windows: draws into a bitmap and hands it to Windows, so a still window costs nothing.
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
