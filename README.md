@@ -25,6 +25,7 @@
 - Lights up each word as it's sung, with word- or line-timed lyrics from [LRCLIB](https://lrclib.net)
 - Opens up to show the song, artwork and progress when a track starts
 - Sits over any app or borderless game, and clicks go straight through it
+- Floats below the top of the screen, or hangs from it like a MacBook notch
 - Smooth, Apple-style springs and transitions
 - Light: about 1.4 % of one CPU core and 13 MB of memory
 
@@ -36,13 +37,15 @@
 
 <img src="docs/settings.gif" width="300" align="right" alt="Insert opens the island into settings and folds it back">
 
-Settings open out of the island. You can move it, resize it, choose from 7 fonts, nudge the lyrics timing and have it start when you sign in.
+Settings open out of the island. You can put it in the centre, on the left or in notch mode, resize it, choose from 7 fonts, nudge the lyrics timing and have it start when you sign in.
 
 Use ↑↓ and ←→ to change settings, and Insert or Esc to close the panel.
 
 Games in exclusive full screen hide every overlay, so use borderless full screen to see the island in game.
 
 <br clear="right">
+
+<p align="center"><img src="docs/notch.gif" width="420" alt="Notch mode: the island hangs from the top edge of the screen"></p>
 
 ## Build
 
