@@ -1,3 +1,4 @@
+// Saved settings (%APPDATA%\LyricDrop\settings.json), the Open at login switch, and the log file.
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
