@@ -53,13 +53,15 @@ sealed class App : ApplicationContext
     readonly Dictionary<string, LyricSet> cache = new();
     IntPtr prevForeground;
     long nextMenuDraw;
-    bool fineTimer;
+    volatile bool fineTimer; // true while something moves: frames are then paced by the screen's refresh (Pacer)
+    volatile bool framePending; // a frame message is queued and not yet drawn: don't queue another
+    volatile float minFrameMs = 7.5f; // shapes and fades: up to ~125 fps; the lyric fill alone: ~66 fps, to keep CPU low
 
     public App(bool demo)
     {
         this.demo = demo;
         Media = new MediaReader(demo);
-        island = new IslandWindow(ToggleMenu);
+        island = new IslandWindow(ToggleMenu, Tick);
         menu = new MenuWindow(this, island);
         menu.Dismissed += restore => CloseMenu(restore);
         _ = island.Handle; // create the window now so the hotkey has somewhere to land
@@ -89,7 +91,7 @@ sealed class App : ApplicationContext
 
     void Tick()
     {
-        if (fineTimer) Native.DwmFlush(); // while animating, draw right after each screen refresh: even frame pacing
+        framePending = false;
         var pb = Media.Current;
         if (pb?.Key != trackKey) TrackChanged(pb);
 
@@ -110,8 +112,9 @@ sealed class App : ApplicationContext
         long now = Environment.TickCount64;
         if (menuOpen && now >= nextMenuDraw) { nextMenuDraw = now + 1000; menu.MarkDirty(); }
         // 60 fps only while something moves; otherwise just watch for the next word (20 Hz)
-        if (animating != fineTimer) { fineTimer = animating; if (animating) Native.timeBeginPeriod(1); else Native.timeEndPeriod(1); }
-        timer.Interval = animating ? 8 : 50;
+        minFrameMs = menu.Visible || island.Busy ? 7.5f : 14f;
+        if (animating && !fineTimer) StartPacer();
+        else if (!animating && fineTimer) { fineTimer = false; timer.Start(); } // back to the cheap 20 Hz idle check
     }
 
     async void TrackChanged(Playback pb)
@@ -142,12 +145,59 @@ sealed class App : ApplicationContext
         if (menu.Visible) return; // still folding away
         prevForeground = Native.GetForegroundWindow();
         menu.Show(Screen.PrimaryScreen.Bounds);
+        Wake();
+    }
+
+    /// The idle timer only ticks every 50 ms, so an animation starting from a key press would sit still and then
+    /// jump to catch up: switch to 60 fps now and draw its first frame straight away.
+    void Wake()
+    {
+        if (!fineTimer) StartPacer();
+        Tick();
+    }
+
+    /// While animating, a background thread waits for each screen refresh and runs one frame on the UI thread.
+    /// A Windows timer fires every 10-20 ms unevenly, which stutters badly on fast screens; this gives even frames:
+    /// every refresh up to 125 Hz, every 2nd above that (a 199 Hz screen gets 100 fps). A playing lyric on its own
+    /// gets about 66 fps, so listening costs as little as before.
+    void StartPacer()
+    {
+        fineTimer = true;
+        timer.Stop();
+        var hwnd = island.Handle;
+        var t = new Thread(() =>
+        {
+            // sleep until shortly before the frame is due, then wait for that one screen refresh: one wake-up per frame
+            var sleeper = Native.CreateWaitableTimerExW(IntPtr.Zero, null, 2 /*HIGH_RESOLUTION*/, 0x1F0003 /*ALL_ACCESS*/);
+            long last = Stopwatch.GetTimestamp();
+            try
+            {
+                while (fineTimer)
+                {
+                    double rest = minFrameMs - 4 - Stopwatch.GetElapsedTime(last).TotalMilliseconds;
+                    if (rest > 0)
+                    {
+                        long due = -(long)(rest * 10_000); // relative, in 100 ns units
+                        if (sleeper != IntPtr.Zero && Native.SetWaitableTimer(sleeper, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) Native.WaitForSingleObject(sleeper, 100);
+                        else Thread.Sleep((int)rest);
+                    }
+                    Native.DwmFlush(); // returns right after the next screen refresh
+                    if (Stopwatch.GetElapsedTime(last).TotalMilliseconds < minFrameMs - 1) continue; // woke a refresh early
+                    last = Stopwatch.GetTimestamp();
+                    // a posted message, not Invoke: Invoke costs about 3 % of a core at these rates
+                    if (!framePending) { framePending = true; if (!Native.PostMessage(hwnd, Native.WM_FRAME, IntPtr.Zero, IntPtr.Zero)) return; }
+                }
+            }
+            finally { if (sleeper != IntPtr.Zero) Native.CloseHandle(sleeper); }
+        }) { IsBackground = true, Name = "frame pacer" };
+        t.Start();
     }
 
     void CloseMenu(bool restoreFocus)
     {
         if (!menu.Open) return;
         menu.Fold();
+        Wake();
         if (restoreFocus && prevForeground != IntPtr.Zero && Native.IsWindow(prevForeground)) Native.SetForegroundWindow(prevForeground);
     }
 

@@ -21,7 +21,7 @@ sealed class IslandWindow : LayeredForm
     const float LINE_PX = 15.5f, TITLE_PX = 15, SUB_PX = 13, TIME_PX = 11;
     const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
 
-    readonly Action onHotkey;
+    readonly Action onHotkey, onFrame;
     readonly Spring sw = new(), sh = new();
     float alpha, P = float.NaN, scroll, prevFrom = 1, prevOff;
     bool wordSync;
@@ -45,7 +45,7 @@ sealed class IslandWindow : LayeredForm
     readonly PointF[] pts = new PointF[3];
     readonly ImageAttributes fade = new();
 
-    public IslandWindow(Action onHotkey) : base(true) => this.onHotkey = onHotkey;
+    public IslandWindow(Action onHotkey, Action onFrame) : base(true) { this.onHotkey = onHotkey; this.onFrame = onFrame; }
 
     /// While the settings panel is open the panel *is* the island: this one steps aside and keeps its state.
     public bool Suspended;
@@ -77,10 +77,14 @@ sealed class IslandWindow : LayeredForm
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == Native.WM_HOTKEY) onHotkey();
+        else if (m.Msg == Native.WM_FRAME) onFrame();
         base.WndProc(ref m);
     }
 
     /// Where the island's top edge sits and how tall the compact island is, for placing the menu under it.
+    /// Something besides the lyric fill is moving (shape, fades, line swap, artwork), which deserves the full frame rate.
+    public bool Busy { get; private set; }
+
     public static Rectangle Slot(Rectangle mon, Settings s)
     {
         float p = mon.Height / 1080f * s.IslandSize / 100f;
@@ -323,7 +327,8 @@ sealed class IslandWindow : LayeredForm
         lastInA = inA;
         var clip = g.Save();
         g.SetClip(pill);
-        bool animating = moving || alpha < 1 || inA < 1 || outA > 0 || !paused || swapping > 0 || ArtT < 1;
+        Busy = moving || alpha < 1 || inA < 1 || outA > 0 || swapping > 0 || ArtT < 1;
+        bool animating = Busy || !paused;
         if (pb != null)
         {
             if (expanded) { DrawExpanded(g, pill, pb, inA, paused, now, dt); if (outA > 0) DrawCompact(g, pill, pos, karaoke, outA, paused, now, dt, ref animating); }

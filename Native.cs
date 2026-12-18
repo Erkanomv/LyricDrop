@@ -49,9 +49,14 @@ static class Native
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     // Finer Windows timer steps (1 ms instead of 15.6 ms) only while something animates, for an even 60 fps.
-    [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
-    [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
 
     [DllImport("dwmapi.dll")] public static extern int DwmFlush(); // waits for the next screen refresh
+    // a precise sleep (Windows 10 1803+): wakes within about 0.5 ms without raising the whole system's timer rate
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateWaitableTimerExW(IntPtr attr, string name, uint flags, uint access);
+    [DllImport("kernel32.dll")] public static extern bool SetWaitableTimer(IntPtr timer, ref long due, int period, IntPtr fn, IntPtr arg, bool resume);
+    [DllImport("kernel32.dll")] public static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    public const int WM_FRAME = 0x8001; // WM_APP + 1: the frame pacer asking for the next frame
 
 }

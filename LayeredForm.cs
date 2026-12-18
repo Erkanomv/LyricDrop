@@ -114,6 +114,14 @@ class LayeredForm : Form
     }
 
     /// Releases the pixel buffer (a 1080p menu is ~8 MB) while the window is hidden.
+    /// Windows keeps a hidden layered window's last picture and shows it for a frame on the next Show,
+    /// so blank it on the way out: the next opening then starts from nothing instead of a stale frame.
+    protected override void SetVisibleCore(bool value)
+    {
+        if (!value && memDc != IntPtr.Zero && IsHandleCreated) EndFrame(ScreenPos.X, ScreenPos.Y, 0);
+        base.SetVisibleCore(value);
+    }
+
     protected void FreeSurface()
     {
         g?.Dispose(); g = null;
