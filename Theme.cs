@@ -1,3 +1,4 @@
+// Colours, the rounded shape every part uses, and the fonts (each loaded only when it is picked).
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 
