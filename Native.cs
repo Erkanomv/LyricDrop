@@ -1,3 +1,4 @@
+// The Windows API calls LyricDrop needs: see-through windows, the Insert hotkey and frame timing.
 using System.Runtime.InteropServices;
 
 namespace LyricDrop;
