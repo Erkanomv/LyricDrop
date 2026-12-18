@@ -503,6 +503,8 @@ sealed class IslandWindow : LayeredForm
         if (pb.DurationMs > 0)
         {
             float rowY = y + m + art - 7 * P;
+            // emptied before both labels are made: emptying it between them freed the first while it was still to be drawn
+            if (times.Count > 16) { foreach (var v in times.Values) v.Dispose(); times.Clear(); }
             var t1 = Time(Fmt(pb.PositionMs)); var t2 = Time("-" + Fmt(Math.Max(0, pb.DurationMs - pb.PositionMs)));
             Blit(g, t1, t1.Lit, tx, rowY - t1.CapMid, a);
             Blit(g, t2, t2.Lit, right - t2.Width, rowY - t2.CapMid, a);
@@ -526,7 +528,6 @@ sealed class IslandWindow : LayeredForm
     Run Time(string s)
     {
         if (times.TryGetValue(s, out var t)) return t;
-        if (times.Count > 16) { foreach (var v in times.Values) v.Dispose(); times.Clear(); }
         return times[s] = Bake(s, null, Fonts.UiBold, FontStyle.Regular, TIME_PX * P, Theme.Secondary, false, false);
     }
 
