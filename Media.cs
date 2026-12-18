@@ -162,7 +162,9 @@ sealed class MediaReader
         while (true)
         {
             long ms = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds % 24_000;
-            Current = new Playback("City Lights", "Nova Lane", "", 24_000, true, ms, Stopwatch.GetTimestamp());
+            // --long: a very long made-up title, to check how the island fits and scrolls it
+            string title = Environment.GetCommandLineArgs().Contains("--long") ? "City Lights After Midnight on the Long Road Home (Extended Night Drive Version)" : "City Lights";
+            Current = new Playback(title, "Nova Lane", "", 24_000, true, ms, Stopwatch.GetTimestamp());
             await Task.Delay(1000);
         }
     }

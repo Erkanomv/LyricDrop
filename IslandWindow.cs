@@ -41,6 +41,7 @@ sealed class IslandWindow : LayeredForm
     bool smooth;                           // something is moving this frame: place images at sub-pixel positions
     bool geoMoving;                        // the island's shape itself is moving (the artwork only moves then)
     bool hMoving;                          // only its height is moving (text rows move then)
+    float restDW;                          // how much wider the island will be once it stops (negative: narrower)
     float suspendFade = 1;
     (float W, float H, float VW, float VH, float R)? handBack;
     float foldW, foldH, foldR;             // the panel's size and corner while it folds back into the island
@@ -310,6 +311,7 @@ sealed class IslandWindow : LayeredForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.NearestNeighbor; // text/art copies are 1:1 at whole pixels
         float w = sw.X * P, h = sh.X * P;
+        restDW = tw * P - w;
         float since = (now - morphAt) / 1000f;
         float swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS ? 1 : 0;
         smooth = moving || swapping > 0 || since < 0.45f;
@@ -405,22 +407,25 @@ sealed class IslandWindow : LayeredForm
 
         float tx = pill.X + MathF.Round(m + ART * P + 10 * P), viewW = wx - 12 * P - tx;
         if (viewW < 4) return;
+        // fit, centring and scrolling are decided against the width the island is heading to, which holds still while
+        // it resizes; measured against the moving width, a long title jumped about as the island folded back from settings
+        float viewRest = viewW + restDW;
         var st = g.Save();
         g.IntersectClip(new RectangleF(tx, pill.Y, viewW, pill.Height));
         float swap = Ease((now - swapAt) / (float)SWAP_MS), lift = 7 * P;
         if (swap < 1 && prev != null)
         {
             // content replace: the old line rises, softens and fades; the new one rises in from below and sharpens
-            float py = Base(cy, prev) + (prevOff - swap) * lift, pxx = CenterX(prev, tx, viewW);
+            float py = Base(cy, prev) + (prevOff - swap) * lift, pxx = CenterX(prev, tx, viewW, viewRest);
             Blit(g, prev, prev.Lit, pxx, py, a * prevFrom * (1 - swap) * (1 - swap));
             Blit(g, prev, prev.Blur, pxx, py, a * prevFrom * 2 * swap * (1 - swap));
         }
         float ny = Base(cy, cur) + (1 - swap) * lift, sharp = swap * swap, soft = 2 * swap * (1 - swap);
-        if (karaoke) Karaoke(g, cur, pos, tx, viewW, ny, a, sharp, soft, dt);
+        if (karaoke) Karaoke(g, cur, pos, tx, viewW, viewRest, ny, a, sharp, soft, dt);
         else
         {
-            float x = CenterX(cur, tx, viewW);
-            if (cur.Width > viewW) { x = tx - Marquee(now, cur.Width - viewW); animating = true; }
+            float x = CenterX(cur, tx, viewW, viewRest);
+            if (cur.Width > viewRest) { x = tx - Marquee(now - swapAt, cur.Width - viewRest); animating = true; }
             Blit(g, cur, cur.Lit, x, ny, a * sharp);
             Blit(g, cur, cur.Blur, x, ny, a * soft);
         }
@@ -429,7 +434,7 @@ sealed class IslandWindow : LayeredForm
 
     /// A short line centred between the artwork and the waveform. That middle is the island's own centre, which stays put
     /// while a centred island resizes, so the text doesn't drift and then settle: it's placed on a whole pixel and stays.
-    static float CenterX(Run t, float tx, float viewW) => t.Width <= viewW ? MathF.Round(tx + (viewW - t.Width) / 2) : tx;
+    static float CenterX(Run t, float tx, float viewW, float viewRest) => t.Width <= viewRest ? MathF.Round(tx + (viewW - t.Width) / 2) : tx;
     /// A line's resting top, on a whole pixel, so a line that slides in stops exactly where it is then drawn sharp.
     float Base(float cy, Run t) => hMoving ? cy - t.CapMid : MathF.Round(cy - t.CapMid);
 
@@ -450,12 +455,12 @@ sealed class IslandWindow : LayeredForm
 
     /// Sung words light up left to right with a soft leading edge, like Apple Music's sing-along lyrics.
     /// Long lines glide sideways to keep the word being sung in view.
-    void Karaoke(Graphics g, Run t, long pos, float tx, float viewW, float y, float a, float sharp, float soft, float dt)
+    void Karaoke(Graphics g, Run t, long pos, float tx, float viewW, float viewRest, float y, float a, float sharp, float soft, float dt)
     {
         float lit = LitX(t, pos, wordSync);
-        float target = t.Width <= viewW ? 0 : Math.Clamp(lit - viewW * 0.45f, 0, t.Width - viewW);
+        float target = t.Width <= viewRest ? 0 : Math.Clamp(lit - viewRest * 0.45f, 0, t.Width - viewRest);
         scroll = float.IsNaN(scroll) ? target : scroll + (target - scroll) * (1 - (float)Math.Exp(-6 * dt));
-        float x = t.Width <= viewW ? CenterX(t, tx, viewW) : tx - (float)Math.Round(scroll);
+        float x = t.Width <= viewRest ? CenterX(t, tx, viewW, viewRest) : tx - (float)Math.Round(scroll);
         float edge = 5 * P;
         Blit(g, t, t.Dim, x, y, a * sharp, lit + edge);
         Blit(g, t, t.Lit, x, y, a * sharp, float.MinValue, lit);

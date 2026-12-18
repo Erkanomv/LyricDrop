@@ -123,7 +123,12 @@ sealed class App : ApplicationContext
         lyrics = null;
         searching = false;
         if (pb == null || string.IsNullOrWhiteSpace(pb.Title)) return;
-        if (demo) { lyrics = Environment.GetCommandLineArgs().Contains("--fast") ? FastSet : DemoSet; return; }
+        if (demo)
+        {
+            var a = Environment.GetCommandLineArgs();
+            lyrics = a.Contains("--long") ? null : a.Contains("--fast") ? FastSet : DemoSet; // --long: no lyrics, so the title shows
+            return;
+        }
         if (cache.TryGetValue(trackKey, out var hit)) { lyrics = hit; return; }
 
         string key = trackKey;
