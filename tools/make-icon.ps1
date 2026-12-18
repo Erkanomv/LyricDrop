@@ -1,3 +1,4 @@
+# LyricDrop's icon script. Run it after changing the icon; the files it writes are committed.
 # Draws LyricDrop's icon: Spotify's mark (a circle with three arcs cut out) as one flat black shape, the way Apple's logo
 # is a single monochrome silhouette. Writes logo.png (1024 px), LyricDrop.ico (black, the app icon) and
 # LyricDrop-white.ico (for a dark taskbar, like Apple's template icons that follow light and dark).
