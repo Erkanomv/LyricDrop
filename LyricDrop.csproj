@@ -1,3 +1,4 @@
+<!-- LyricDrop: a .NET 9 Windows app. The settings below keep memory use and startup light. -->
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
