@@ -64,10 +64,23 @@ sealed class Settings
 static class Autostart
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "LyricDrop";
+    // Task Manager's Startup tab and Settings > Apps > Startup switch a Run entry off here, without removing it
+    const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
+    /// On only if the Run entry exists and Windows hasn't been told to skip it (first byte odd = disabled).
     public static bool Enabled
     {
-        get { try { using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue(Name) != null; } catch { return false; } }
+        get
+        {
+            try
+            {
+                using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey);
+                if (k?.GetValue(Name) == null) return false;
+                using var a = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ApprovedKey);
+                return a?.GetValue(Name) is not byte[] { Length: > 0 } b || (b[0] & 1) == 0;
+            }
+            catch { return false; }
+        }
         set
         {
             try
@@ -75,6 +88,9 @@ static class Autostart
                 using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
                 if (value) k.SetValue(Name, $"\"{Environment.ProcessPath}\"");
                 else k.DeleteValue(Name, false);
+                // clear any "disabled" mark from Task Manager, so turning it on here really turns it on
+                using var a = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ApprovedKey, true);
+                a?.DeleteValue(Name, false);
             }
             catch (Exception e) { Log.Write("open at login: " + e.Message); }
         }
