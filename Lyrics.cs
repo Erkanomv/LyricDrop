@@ -1,3 +1,4 @@
+// Finds synced lyrics on LRCLIB, reads the word- and line-timed formats, and holds the --selftest checks.
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
