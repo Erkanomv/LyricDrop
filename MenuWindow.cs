@@ -14,9 +14,12 @@ namespace LyricDrop;
 /// Keys: ↑↓ pick a setting, ←→ change it, Space/Enter toggle or open, Esc close.
 sealed class MenuWindow : LayeredForm
 {
-    const float W = 380, M = 20, R = 36, ART = 64, ROW = 44, ROWS_Y = 152, GAP = 16, ITEM = 32;
+    // iPhone Settings: rows in two inset cards with hairlines inside, and Quit as a red card of its own
+    const float W = 380, M = 20, R = 36, ART = 64, ROW = 44, GAP = 14, PAD = 14, ITEM = 32;
     const int N = 6, GROUP_END = 3; // a gap after row 3: the island's look, then behaviour
-    static float RowsEnd => ROWS_Y + ROW * N + GAP;
+    const float PREVIEW_Y = M + ART + 36; // centre of the live lyric line
+    static float RowTop(int i) => PREVIEW_Y + 32 + i * ROW + (i > GROUP_END ? GAP : 0);
+    static float RowsEnd => RowTop(N - 1) + ROW + GAP + ROW; // the last card, then Quit's
     static float PanelH => RowsEnd + 14 + 16 + M;
 
     enum Kind { Switch, Segment, Stepper, Popup }
@@ -223,15 +226,15 @@ sealed class MenuWindow : LayeredForm
 
     float PanelX => inset + padX;
     float EdgeR => PanelX + (W - M) * s;
-    static float RowTop(int i) => ROWS_Y + i * ROW + (i > GROUP_END ? GAP : 0);
-    RectangleF RowRect(int i) => new(PanelX + M * s, inset + RowTop(i) * s, (W - M * 2) * s, ROW * s);
+    RectangleF RowRect(int i) => new(PanelX + (M + PAD) * s, inset + RowTop(i) * s, (W - (M + PAD) * 2) * s, ROW * s); // inset in its card
+    RectangleF Card(float top, float h) => new(PanelX + M * s, inset + top * s, (W - M * 2) * s, h * s);
 
     /// Apple's control sizes: switch 46×28, segmented 140×28, stepper 94×30, pop-up 160×30.
     RectangleF ControlRect(int i)
     {
         float cy = RowRect(i).Y + ROW * s / 2;
         (float w, float h) = rows[i].Kind switch { Kind.Switch => (46f, 28f), Kind.Segment => (66f * rows[i].Options.Length, 28f), Kind.Stepper => (94f, 30f), _ => (160f, 30f) };
-        return new RectangleF(EdgeR - w * s, cy - h * s / 2, w * s, h * s);
+        return new RectangleF(RowRect(i).Right - w * s, cy - h * s / 2, w * s, h * s);
     }
 
     // ---------------- frame ----------------
@@ -273,6 +276,7 @@ sealed class MenuWindow : LayeredForm
         if (content > 0.01f)
         {
             // laid out at full size; the opening shape uncovers it
+            DrawCards(g, content);
             for (int i = 0; i < rows.Length; i++)
                 if (rows[i].Kind == Kind.Switch) DrawSwitch(g, ControlRect(i), knob[i].X, content);
                 else if (rows[i].Kind == Kind.Segment) DrawSegment(g, ControlRect(i), knob[i].X, rows[i].Options.Length, content);
@@ -295,9 +299,11 @@ sealed class MenuWindow : LayeredForm
     /// One accent, from the artwork; Apple's green when there's no colourful artwork.
     Color Accent { get { var t = island.Tint; return t.R > 245 && t.G > 245 && t.B > 245 ? Theme.Green : t; } }
 
-    static readonly Color Fill = Color.FromArgb(28, 28, 31);   // tertiarySystemFill on black
-    static readonly Color Off = Color.FromArgb(57, 57, 61);    // a switch's track when off
-    static readonly Color Thumb = Color.FromArgb(99, 99, 102); // systemGray: the segmented control's selection
+    static readonly Color CardFill = Color.FromArgb(28, 28, 30); // secondarySystemGroupedBackground on black
+    static readonly Color Fill = Color.FromArgb(52, 52, 56);    // tertiarySystemFill on a card
+    static readonly Color Off = Color.FromArgb(72, 72, 76);     // a switch's track when off
+    static readonly Color Thumb = Color.FromArgb(118, 118, 122); // the segmented control's selection
+    static readonly Color Red = Color.FromArgb(255, 69, 58);    // systemRed (dark): a destructive action
     // Small text on a see-through window can't use ClearType, so thin grey text washes out: semibold and brighter than
     // Apple's secondary/tertiary labels keeps the same hierarchy readable.
     static readonly Color Soft = Color.FromArgb(200, 235, 235, 245), Faint = Color.FromArgb(150, 235, 235, 245);
@@ -347,9 +353,9 @@ sealed class MenuWindow : LayeredForm
                 : IslandWindow.Bake(pb?.Title ?? "Nothing playing", null, f.Family, f.Style, px, Theme.Secondary, false, false);
             previewKey = key; scroll = float.NaN;
         }
-        float x = PanelX + M * s, viewW = (W - M * 2) * s, cy = inset + 120 * s, y = cy - preview.CapMid;
+        float x = PanelX + M * s, viewW = (W - M * 2) * s, cy = inset + PREVIEW_Y * s, y = cy - preview.CapMid;
         var clip = g.Save();
-        g.IntersectClip(new RectangleF(x, inset + 98 * s, viewW, 44 * s));
+        g.IntersectClip(new RectangleF(x, cy - 22 * s, viewW, 44 * s));
         if (preview.Line == null) { Copy(g, preview.Lit, x - preview.Pad, y - preview.Pad, a); g.Restore(clip); return; }
         float lit = IslandWindow.LitX(preview, pos, set?.WordSync == true);
         float target = preview.Width <= viewW ? 0 : Math.Clamp(lit - viewW * 0.45f, 0, preview.Width - viewW);
@@ -384,7 +390,9 @@ sealed class MenuWindow : LayeredForm
         using var g = Graphics.FromImage(layer);
         g.Clear(Color.Transparent);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        // smooth outlines, not snapped to the pixel grid: a see-through window can't have ClearType, and grid-fitted
+        // greyscale text looks jagged at these sizes. Closer to how Apple draws text, too.
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         hits.Clear();
         float x = PanelX + M * s, top = inset, right = EdgeR;
@@ -406,13 +414,18 @@ sealed class MenuWindow : LayeredForm
         }
         float tx = art.Right + 14 * s, tw = right - 40 * s - tx;
         var clip = g.Save();
-        g.IntersectClip(new RectangleF(tx, top, tw, 100 * s));
-        Say(g, pb?.Title ?? "Nothing playing", Fonts.UiBold, 17, tx, art.Y + 6 * s, Color.White);
-        Say(g, pb == null ? "Play a song in Spotify" : string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, Fonts.UiBold, 14, tx, art.Y + 28 * s, Soft);
-        if (pb != null) Say(g, app.LyricStatus, Fonts.UiBold, 12.5f, tx, art.Y + 47 * s, Faint);
+        g.IntersectClip(new RectangleF(tx, top, tw, 110 * s));
+        // three lines centred on the artwork: title, artist, where the lyrics come from
+        float ty = art.Y + (art.Height - (17 + 15 + 12.5f) * 1.3f * s) / 2;
+        Say(g, pb?.Title ?? "Nothing playing", Fonts.UiBold, 17, tx, ty, Color.White);
+        ty += 17 * 1.3f * s;
+        string artist = pb == null ? "Play a song in Spotify" : string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist;
+        Say(g, artist, Fonts.UiRegular, 15, tx, ty, Soft);
+        ty += 15 * 1.3f * s;
+        if (pb != null) Say(g, app.LyricStatus, Fonts.UiRegular, 12.5f, tx, ty, Faint);
         g.Restore(clip);
 
-        // the list: label left, control right, hairlines between rows of a group, a gap between groups
+        // the list: label left, control right, in cards (drawn each frame, under the controls)
         using var sep = new Pen(Theme.Separator, 1f);
         for (int i = 0; i < rows.Length; i++)
         {
@@ -420,7 +433,8 @@ sealed class MenuWindow : LayeredForm
             float cy = r.Y + r.Height / 2;
             Say(g, rows[i].Label, Fonts.UiRegular, 15, r.X, cy - 10.5f * s, Color.White);
             DrawControl(g, i, cy);
-            if (i != GROUP_END && i != rows.Length - 1) g.DrawLine(sep, r.X, (int)r.Bottom + 0.5f, right, (int)r.Bottom + 0.5f);
+            // hairlines inside a group start at the label and run to the card's edge, as iOS draws them
+            if (i != GROUP_END && i != rows.Length - 1) g.DrawLine(sep, r.X, (int)r.Bottom + 0.5f, Card(0, 0).Right, (int)r.Bottom + 0.5f);
         }
 
         // keyboard focus: Apple's focus ring, in the accent colour, around the control
@@ -432,14 +446,25 @@ sealed class MenuWindow : LayeredForm
             g.DrawPath(rp, ring);
         }
 
-        float fy = inset + (RowsEnd + 14) * s;
-        Say(g, "Insert or Esc to close", Fonts.UiBold, 12.5f, x, fy, Faint);
         const string q = "Quit LyricDrop";
-        float qw = g.MeasureString(q, F(Fonts.UiBold, 13), PointF.Empty, StringFormat.GenericTypographic).Width;
-        quit = new RectangleF(right - qw - 8 * s, fy - 5 * s, qw + 16 * s, 26 * s);
-        Say(g, q, Fonts.UiBold, 13, right - qw, fy - 0.5f * s, quitHover ? Color.White : Soft);
+        // a red row of its own, as iOS sets a destructive action apart
+        quit = QuitCard;
+        Say(g, q, Fonts.UiRegular, 15, quit.X + PAD * s, quit.Y + quit.Height / 2 - 10.5f * s, Red);
+        Say(g, "Insert or Esc to close", Fonts.UiRegular, 12.5f, x, inset + (RowsEnd + 14) * s, Faint);
 
         if (listOpen) DrawList(g);
+    }
+
+    RectangleF QuitCard => Card(RowTop(N - 1) + ROW + GAP, ROW);
+
+    /// The cards sit under the switches and sliding selections, which are drawn every frame, so they're drawn every frame too.
+    void DrawCards(Graphics g, float a)
+    {
+        float r = 16 * s; // concentric with the panel: its corner minus the margin
+        void One(RectangleF rc, Color c) { using var p = Shapes.Round(rc, r); using var b = new SolidBrush(Theme.A(c, a)); g.FillPath(b, p); }
+        One(Card(RowTop(0), RowTop(GROUP_END) + ROW - RowTop(0)), CardFill);
+        One(Card(RowTop(GROUP_END + 1), RowTop(N - 1) + ROW - RowTop(GROUP_END + 1)), CardFill);
+        One(QuitCard, quitHover ? Color.FromArgb(40, 40, 43) : CardFill);
     }
 
     void DrawControl(Graphics g, int i, float cy)
@@ -469,8 +494,8 @@ sealed class MenuWindow : LayeredForm
                 Glyph(g, rc.X + rc.Width / 4, cy, false);
                 Glyph(g, rc.X + rc.Width * 3 / 4, cy, true);
                 string v = row.Value();
-                float vw = g.MeasureString(v, F(Fonts.UiBold, 15), PointF.Empty, StringFormat.GenericTypographic).Width;
-                Say(g, v, Fonts.UiBold, 15, rc.X - 12 * s - vw, cy - 10.5f * s, Soft);
+                float vw = g.MeasureString(v, F(Fonts.UiRegular, 15), PointF.Empty, StringFormat.GenericTypographic).Width;
+                Say(g, v, Fonts.UiRegular, 15, rc.X - 12 * s - vw, cy - 10.5f * s, Soft);
                 hits.Add((new RectangleF(rc.X, rc.Y, rc.Width / 2, rc.Height), i, -1));
                 hits.Add((new RectangleF(rc.X + rc.Width / 2, rc.Y, rc.Width / 2, rc.Height), i, 1));
                 return;
@@ -560,10 +585,10 @@ sealed class MenuWindow : LayeredForm
         return f;
     }
 
-    void Say(Graphics g, string t, FontFamily fam, float pt, float x, float y, Color c)
+    void Say(Graphics g, string t, FontFamily fam, float pt, float x, float y, Color c, FontStyle style = FontStyle.Regular)
     {
         using var b = new SolidBrush(c);
-        g.DrawString(t, F(fam, pt), b, x, y, StringFormat.GenericTypographic);
+        g.DrawString(t, F(fam, pt, style), b, x, y, StringFormat.GenericTypographic);
     }
 
     protected override void Dispose(bool disposing)
