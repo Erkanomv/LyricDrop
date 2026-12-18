@@ -1,3 +1,4 @@
+// Reads what Spotify is playing from Windows' media controls, finds the artwork on iTunes, and plays the --demo song.
 using System.Diagnostics;
 using Windows.Media.Control;
 
