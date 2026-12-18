@@ -130,6 +130,7 @@ sealed class App : ApplicationContext
         searching = true;
         await Task.Delay(300); // Spotify sometimes reports the new title before the new length
         var cur = Media.Current ?? pb;
+        if (cur.Key != key) return; // skipped on already: that song's own lookup takes over (and caches under its own name)
         var found = await Task.Run(() => Lyrics.FetchAsync(cur));
         if (cache.Count > 30) cache.Clear();
         if (found != null) cache[key] = found; // misses are retried next time the song comes up
