@@ -259,15 +259,18 @@ static class Lyrics
     }
 
     // Our own placeholder text for --demo and the style preview (shown while the menu is open and nothing plays).
-    public static LyricSet Sample(params string[] texts)
+    public static LyricSet Sample(params string[] texts) => Sample(3000, texts);
+
+    /// Made-up lyrics, one line every gapMs. Short gaps (--demo --fast) make rapid-fire lines with word timing.
+    public static LyricSet Sample(int gapMs, params string[] texts)
     {
         var lines = new Line[texts.Length];
         for (int i = 0; i < texts.Length; i++)
         {
-            long s = 600 + i * 3000, e = s + 2700;
+            long s = 600 + i * gapMs, e = s + gapMs * 9 / 10;
             lines[i] = new Line(texts[i], s, e, Estimate(texts[i], s, e));
         }
-        return new LyricSet(lines, false, "SAMPLE");
+        return new LyricSet(lines, gapMs < 3000, "SAMPLE");
     }
 
     // ---------- self-check: LyricDrop.exe --selftest (exit code 0 = pass) ----------
@@ -297,8 +300,10 @@ static class Lyrics
 
         Check(Spring.Test(), "spring settles, bounce overshoots a little, no bounce never overshoots");
         var fill = new IslandWindow.Run { Line = new Line("ab cd", 0, 2000, new[] { new Word("ab", 0, 1000), new Word("cd", 1000, 2000) }), X = new[] { 0f, 100 }, W = new[] { 80f, 80 } };
-        Check(IslandWindow.LitX(fill, 200, true) == 80 && IslandWindow.LitX(fill, 1100, true) > 140 && Math.Abs(IslandWindow.LitX(fill, 200, false) - 16) < 0.01f,
-              "word timing lights each word within 0.2 s; line timing sweeps evenly");
+        Check(IslandWindow.LitX(fill, 0, false) == 0 && Math.Abs(IslandWindow.LitX(fill, 500, false) - 50) < 0.01f
+              && Math.Abs(IslandWindow.LitX(fill, 999, false) - IslandWindow.LitX(fill, 1001, false)) < 1
+              && IslandWindow.LitX(fill, 2000, false) == 180 && IslandWindow.LitX(fill, 500, true) > 50,
+              "the fill sweeps continuously from word start to word start, a little ahead with word timing");
 
         Log.Write(fails == 0 ? "SELFTEST PASS" : $"SELFTEST {fails} failed");
         return fails;

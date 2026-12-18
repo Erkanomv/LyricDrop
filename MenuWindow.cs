@@ -36,7 +36,9 @@ sealed class MenuWindow : LayeredForm
     RectangleF from, quit;
     float s, scroll = float.NaN;
     int selected, listPick = -1, hoverItem = -1, inset;
-    bool keyboard, closing, handed, dirty, quitHover, listOpen;
+    bool keyboard, closing, handed, dirty, quitHover, listOpen, leftAtOpen;
+    int sizeAtOpen;
+    float content, foldFrom; // how visible the contents are, and how visible they were when closing began
     long openedAt, morphAt;
     double lastMs;
     int ww, wh, wx, wy;
@@ -76,7 +78,8 @@ sealed class MenuWindow : LayeredForm
         from = island.Pill;
         ww = (int)(W * s) + inset * 2; wh = (int)(PanelH * s) + inset * 2;
         float cx = from.X + from.Width / 2;
-        wx = app.S.IslandLeft ? (int)from.X - inset : (int)(cx - ww / 2f);
+        leftAtOpen = app.S.IslandLeft; sizeAtOpen = app.S.IslandSize; content = 0;
+        wx = leftAtOpen ? (int)from.X - inset : (int)(cx - ww / 2f);
         wx = Math.Clamp(wx, mon.Left, mon.Right - ww);
         wy = (int)from.Y - inset;
         Bounds = new Rectangle(wx, wy, ww, wh);
@@ -94,7 +97,7 @@ sealed class MenuWindow : LayeredForm
     public void Fold()
     {
         if (closing) return;
-        closing = true; listOpen = false; morphAt = Stopwatch.GetTimestamp();
+        closing = true; listOpen = false; foldFrom = content; morphAt = Stopwatch.GetTimestamp();
     }
 
     void Finish()
@@ -242,7 +245,11 @@ sealed class MenuWindow : LayeredForm
         // the island's spring: open with a little bounce; on close, head back towards the island
         float tw = closing ? from.Width / s : W, th = closing ? from.Height / s : PanelH, bounce = closing ? 0.1f : 0.18f;
         sw.Step(tw, dt, 0.5f, bounce); sh.Step(th, dt, 0.5f, bounce);
-        float content = closing ? Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.08f) / 0.28f);
+        content = closing ? foldFrom * Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.08f) / 0.28f);
+        // the island moved while the panel was open: there's no shape to hand back to, so fade out and let it regrow there
+        bool moved = app.S.IslandLeft != leftAtOpen || app.S.IslandLeft && app.S.IslandSize != sizeAtOpen;
+        float fadeOut = closing && moved ? Math.Max(0, 1 - (since - 0.08f) / 0.2f) : 1;
+        if (fadeOut <= 0) { island.Regrow(); Finish(); return false; }
         for (int i = 0; i < rows.Length; i++) knob[i].Step(Target(i), dt, 0.3f, 0.12f);
 
         if (dirty || layer == null) { BuildLayer(); dirty = false; }
@@ -251,7 +258,7 @@ sealed class MenuWindow : LayeredForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
         float w = sw.X * s, h = sh.X * s, r = Math.Min(h / 2, R * s);
-        float x0 = app.S.IslandLeft ? from.X - wx : (ww - w) / 2;
+        float x0 = leftAtOpen ? from.X - wx : (ww - w) / 2; // anchored where it opened, even if Position changes
         var shape = new RectangleF(x0, inset, w, h);
         using (var path = Shapes.Round(shape, r))
         {
@@ -271,8 +278,8 @@ sealed class MenuWindow : LayeredForm
             Preview(g, pb, set, content, dt);
             Wave(g, pb is { Playing: true }, content, dt);
         }
-        EndFrame(wx, wy);
-        if (closing && since >= 0.12f)
+        EndFrame(wx, wy, (byte)(255 * Math.Min(1, fadeOut)));
+        if (closing && !moved && since >= 0.12f)
         {
             // content is gone: the island takes over the shape with its size and speed, and this window steps aside
             handed = true;
@@ -289,6 +296,9 @@ sealed class MenuWindow : LayeredForm
     static readonly Color Fill = Color.FromArgb(28, 28, 31);   // tertiarySystemFill on black
     static readonly Color Off = Color.FromArgb(57, 57, 61);    // a switch's track when off
     static readonly Color Thumb = Color.FromArgb(99, 99, 102); // systemGray: the segmented control's selection
+    // Small text on a see-through window can't use ClearType, so thin grey text washes out: semibold and brighter than
+    // Apple's secondary/tertiary labels keeps the same hierarchy readable.
+    static readonly Color Soft = Color.FromArgb(200, 235, 235, 245), Faint = Color.FromArgb(150, 235, 235, 245);
 
     void Copy(Graphics g, Bitmap img, float x, float y, float a, Rectangle? src = null)
     {
@@ -396,8 +406,8 @@ sealed class MenuWindow : LayeredForm
         var clip = g.Save();
         g.IntersectClip(new RectangleF(tx, top, tw, 100 * s));
         Say(g, pb?.Title ?? "Nothing playing", Fonts.UiBold, 17, tx, art.Y + 6 * s, Color.White);
-        Say(g, pb == null ? "Play a song in Spotify" : string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, Fonts.UiRegular, 14, tx, art.Y + 28 * s, Theme.Secondary);
-        if (pb != null) Say(g, app.LyricStatus, Fonts.UiRegular, 12.5f, tx, art.Y + 47 * s, Theme.Tertiary);
+        Say(g, pb == null ? "Play a song in Spotify" : string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, Fonts.UiBold, 14, tx, art.Y + 28 * s, Soft);
+        if (pb != null) Say(g, app.LyricStatus, Fonts.UiBold, 12.5f, tx, art.Y + 47 * s, Faint);
         g.Restore(clip);
 
         // the list: label left, control right, hairlines between rows of a group, a gap between groups
@@ -421,11 +431,11 @@ sealed class MenuWindow : LayeredForm
         }
 
         float fy = inset + (RowsEnd + 14) * s;
-        Say(g, "Insert or Esc to close", Fonts.UiRegular, 12.5f, x, fy, Theme.Tertiary);
+        Say(g, "Insert or Esc to close", Fonts.UiBold, 12.5f, x, fy, Faint);
         const string q = "Quit LyricDrop";
-        float qw = g.MeasureString(q, F(Fonts.UiRegular, 13), PointF.Empty, StringFormat.GenericTypographic).Width;
+        float qw = g.MeasureString(q, F(Fonts.UiBold, 13), PointF.Empty, StringFormat.GenericTypographic).Width;
         quit = new RectangleF(right - qw - 8 * s, fy - 5 * s, qw + 16 * s, 26 * s);
-        Say(g, q, Fonts.UiRegular, 13, right - qw, fy - 0.5f * s, quitHover ? Color.White : Theme.Secondary);
+        Say(g, q, Fonts.UiBold, 13, right - qw, fy - 0.5f * s, quitHover ? Color.White : Soft);
 
         if (listOpen) DrawList(g);
     }
@@ -457,8 +467,8 @@ sealed class MenuWindow : LayeredForm
                 Glyph(g, rc.X + rc.Width / 4, cy, false);
                 Glyph(g, rc.X + rc.Width * 3 / 4, cy, true);
                 string v = row.Value();
-                float vw = g.MeasureString(v, F(Fonts.UiRegular, 15), PointF.Empty, StringFormat.GenericTypographic).Width;
-                Say(g, v, Fonts.UiRegular, 15, rc.X - 12 * s - vw, cy - 10.5f * s, Theme.Secondary);
+                float vw = g.MeasureString(v, F(Fonts.UiBold, 15), PointF.Empty, StringFormat.GenericTypographic).Width;
+                Say(g, v, Fonts.UiBold, 15, rc.X - 12 * s - vw, cy - 10.5f * s, Soft);
                 hits.Add((new RectangleF(rc.X, rc.Y, rc.Width / 2, rc.Height), i, -1));
                 hits.Add((new RectangleF(rc.X + rc.Width / 2, rc.Y, rc.Width / 2, rc.Height), i, 1));
                 return;
@@ -472,7 +482,7 @@ sealed class MenuWindow : LayeredForm
                 g.IntersectClip(new RectangleF(rc.X + 12 * s, rc.Y, rc.Width - 36 * s, rc.Height));
                 using (var vb = new SolidBrush(Color.White)) g.DrawString(row.Value(), vf, vb, rc.X + 14 * s, cy - vf.GetHeight() / 2, StringFormat.GenericTypographic);
                 g.Restore(clip);
-                Chevrons(g, rc.Right - 16 * s, cy, Theme.Secondary);
+                Chevrons(g, rc.Right - 16 * s, cy, Soft);
                 hits.Add((RowRect(i), i, 1));
                 return;
             }

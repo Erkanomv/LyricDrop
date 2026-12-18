@@ -22,10 +22,11 @@ sealed class IslandWindow : LayeredForm
 
     readonly Action onHotkey;
     readonly Spring sw = new(), sh = new();
-    float alpha, P = float.NaN, scroll, litShown = float.NaN;
+    float alpha, P = float.NaN, scroll, prevFrom = 1, prevOff;
     bool wordSync;
     bool shown, expanded, wasExpanded, leaving;
-    long morphAt, swapAt, trackAt, playingAt, lineKey = long.MinValue;
+    long morphAt, swapAt, trackAt, playingAt, lineKey = long.MinValue, seenMorphAt = -1;
+    float lastInA, morphFromA; // content fades start from wherever the content is now, so quick changes never pop
     double lastMs;
     string trackKey = "", fontName;
     int builtVersion = -1;
@@ -57,9 +58,17 @@ sealed class IslandWindow : LayeredForm
     /// The settings panel folds back: the island carries on from the panel's size and speed, so it's one motion.
     public void TakeOver(float w, float h, float vw, float vh, float radius)
     {
+        lastInA = 0;
         handBack = (w, h, vw, vh, radius);
         Suspended = false;
         RaiseTopmost();
+    }
+
+    /// The panel closed after the island moved (position or size changed): grow afresh at the new spot.
+    public void Regrow()
+    {
+        if (Visible) Hide();
+        shown = false; lastInA = 0; Suspended = false;
     }
 
     static Color Mix(Color a, Color b, float t) => Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
@@ -205,7 +214,7 @@ sealed class IslandWindow : LayeredForm
             if (!shown) { shown = true; alpha = 1; }
             // back from settings: fold into the compact island, not a song banner that ran out while the panel was open
             expanded = wasExpanded = false; trackAt = Math.Min(trackAt, now - BANNER_MS);
-            leaving = false; morphAt = now - 120; // the panel's content already faded: bring the lyric straight in
+            leaving = false; morphAt = now;
         }
         if (shown && !Visible) { Show(); RaiseTopmost(); }
         bool has = want && pb != null && !string.IsNullOrWhiteSpace(pb.Title) && now - playingAt < PAUSE_END_MS;
@@ -242,9 +251,16 @@ sealed class IslandWindow : LayeredForm
         long key = karaoke ? line.Start : paused ? -3 : -1;
         if (pb != null && (key != lineKey || cur == null || cur.Value != text))
         {
-            if (cur != null && lineKey != long.MinValue) { Free(ref prev); prev = cur; swapAt = now; } else Free(ref cur);
+            if (cur != null && lineKey != long.MinValue)
+            {
+                // lines faster than the transition: the outgoing line leaves from wherever it was, never jumping back to full
+                float was = Ease((now - swapAt) / (float)SWAP_MS);
+                prevFrom = was; prevOff = 1 - was;
+                Free(ref prev); prev = cur; swapAt = now;
+            }
+            else Free(ref cur);
             cur = Bake(text, karaoke ? line : null, fam, style, LINE_PX * P, karaoke ? Color.White : Theme.Secondary, karaoke, true);
-            lineKey = key; scroll = litShown = float.NaN;
+            lineKey = key; scroll = float.NaN;
         }
         if (pb != null)
         {
@@ -265,7 +281,7 @@ sealed class IslandWindow : LayeredForm
         alpha = leaving ? (sw.X < SEED_W + 30 ? Math.Max(0, alpha - dt / 0.15f) : alpha) : Math.Min(1, alpha + dt / 0.12f);
         if (leaving && alpha <= 0)
         {
-            Hide(); FreeSurface(); shown = false; leaving = false;
+            Hide(); FreeSurface(); shown = false; leaving = false; lastInA = 0;
             Free(ref cur); Free(ref prev); lineKey = long.MinValue;
             return false;
         }
@@ -291,8 +307,14 @@ sealed class IslandWindow : LayeredForm
         DrawCapsule(g, pill, r, moving || ArtT < 1);
 
         // content: the outgoing layout fades out fast, the incoming one fades and scales in once the shape is under way
-        float inA = leaving ? Math.Max(0, 1 - since / 0.12f) : Ease((since - 0.12f) / 0.28f);
-        float outA = wasExpanded != expanded && !leaving ? Math.Max(0, 1 - since / 0.12f) : 0;
+        // fades start from the content's current strength: a change that interrupts another one never flashes or dips
+        if (morphAt != seenMorphAt) { seenMorphAt = morphAt; morphFromA = lastInA; }
+        bool sameLayout = wasExpanded == expanded;
+        float inA = leaving ? morphFromA * Math.Max(0, 1 - since / 0.12f)
+                  : sameLayout ? morphFromA + (1 - morphFromA) * Ease(since / 0.28f)
+                  : Ease((since - 0.12f) / 0.28f);
+        float outA = !sameLayout && !leaving ? morphFromA * Math.Max(0, 1 - since / 0.12f) : 0;
+        lastInA = inA;
         var clip = g.Save();
         g.SetClip(pill);
         bool animating = moving || alpha < 1 || inA < 1 || outA > 0 || !paused || swapping > 0 || ArtT < 1;
@@ -364,9 +386,9 @@ sealed class IslandWindow : LayeredForm
         if (swap < 1 && prev != null)
         {
             // content replace: the old line rises, softens and fades; the new one rises in from below and sharpens
-            float py = cy - prev.CapMid - swap * lift, pxx = tx + Center(prev, viewW);
-            Blit(g, prev, prev.Lit, pxx, py, a * (1 - swap) * (1 - swap));
-            Blit(g, prev, prev.Blur, pxx, py, a * 2 * swap * (1 - swap));
+            float py = cy - prev.CapMid + (prevOff - swap) * lift, pxx = tx + Center(prev, viewW);
+            Blit(g, prev, prev.Lit, pxx, py, a * prevFrom * (1 - swap) * (1 - swap));
+            Blit(g, prev, prev.Blur, pxx, py, a * prevFrom * 2 * swap * (1 - swap));
         }
         float ny = cy - cur.CapMid + (1 - swap) * lift, sharp = swap * swap, soft = 2 * swap * (1 - swap);
         if (karaoke) Karaoke(g, cur, pos, tx, viewW, ny, a, sharp, soft, dt);
@@ -382,18 +404,19 @@ sealed class IslandWindow : LayeredForm
 
     static float Center(Run t, float viewW) => Math.Max(0, (viewW - t.Width) / 2);
 
-    /// Where the sung part ends, in pixels from the start of the text. With word timing each word lights up fully within
-    /// 0.2 s of being sung (sooner if it's shorter), so the fill keeps up with the voice instead of finishing each word
-    /// only when the next one starts. Line timing (words spread evenly) sweeps steadily across each word.
+    /// Where the sung part ends, in pixels from the start of the text. One continuous sweep pinned to the word times: the
+    /// edge is at the start of each word exactly when that word starts, and moves steadily on to the next word's start,
+    /// so it never stops between words. Word timing runs 80 ms ahead, so a word starts lighting as it's heard.
     internal static float LitX(Run t, long pos, bool wordSync)
     {
         var words = t.Line.Words;
-        int last = Array.FindLastIndex(words, w => w.Start <= pos);
-        if (last < 0) return 0;
-        float len = Math.Max(1, words[last].End - words[last].Start);
-        float k = Math.Clamp((pos - words[last].Start) / (wordSync ? Math.Min(len, 200) : len), 0, 1);
-        if (wordSync) k = 1 - (1 - k) * (1 - k); // eases out: quick to light, gentle to settle
-        return t.X[last] + t.W[last] * k;
+        if (wordSync) pos += 80;
+        int i = Array.FindLastIndex(words, w => w.Start <= pos);
+        if (i < 0) return 0;
+        bool lastWord = i == words.Length - 1;
+        long from = words[i].Start, to = lastWord ? Math.Max(words[i].End, from + 1) : Math.Max(words[i + 1].Start, from + 1);
+        float x0 = t.X[i], x1 = lastWord ? t.X[i] + t.W[i] : t.X[i + 1]; // across the space too, so there's no jump
+        return x0 + (x1 - x0) * Math.Clamp((pos - from) / (float)(to - from), 0, 1);
     }
 
     /// Sung words light up left to right with a soft leading edge, like Apple Music's sing-along lyrics.
@@ -401,8 +424,6 @@ sealed class IslandWindow : LayeredForm
     void Karaoke(Graphics g, Run t, long pos, float tx, float viewW, float y, float a, float sharp, float soft, float dt)
     {
         float lit = LitX(t, pos, wordSync);
-        // word timing jumps from word to word: glide towards it (line timing is already a steady sweep)
-        if (wordSync) lit = litShown = float.IsNaN(litShown) || lit < litShown ? lit : litShown + (lit - litShown) * (1 - (float)Math.Exp(-20 * dt));
         float target = t.Width <= viewW ? 0 : Math.Clamp(lit - viewW * 0.45f, 0, t.Width - viewW);
         scroll = float.IsNaN(scroll) ? target : scroll + (target - scroll) * (1 - (float)Math.Exp(-6 * dt));
         float x = tx + (t.Width <= viewW ? Center(t, viewW) : -(float)Math.Round(scroll));

@@ -40,6 +40,9 @@ sealed class App : ApplicationContext
         "Lights come up across the city", "Every word lands right on time",
         "Hold the note and let it ring", "One more round we are not done yet",
         "Turn it up and sing along", "Last line fading into the night");
+    static readonly LyricSet FastSet = Lyrics.Sample(700, // --demo --fast: rapid-fire lines, to test quick changes
+        "Go go go", "Faster now", "Keep the beat", "Every word", "Right on time", "Never stop", "Spin it back", "One more time",
+        "Lights out", "Hands up", "Feel the bass", "Run it up", "Can't slow down", "Here we go", "All night long", "Last call");
     static readonly LyricSet PreviewSet = Lyrics.Sample("This is how your lyrics look", "Change the style in the panel below");
     readonly long previewStart = Stopwatch.GetTimestamp();
 
@@ -116,7 +119,7 @@ sealed class App : ApplicationContext
         lyrics = null;
         searching = false;
         if (pb == null || string.IsNullOrWhiteSpace(pb.Title)) return;
-        if (demo) { lyrics = DemoSet; return; }
+        if (demo) { lyrics = Environment.GetCommandLineArgs().Contains("--fast") ? FastSet : DemoSet; return; }
         if (cache.TryGetValue(trackKey, out var hit)) { lyrics = hit; return; }
 
         string key = trackKey;
