@@ -158,8 +158,15 @@ static class Lyrics
     }
 
     // Word items may be syllables: a piece with no trailing space joins the next piece into one shown word.
+    // Many files give words only a start: such a word lasts until the next one starts, and the last until the line ends.
     static Line MakeLine(string text, long start, long end, List<(string Text, long Start, long End)> parts)
     {
+        for (int i = 0; i < parts.Count; i++)
+            if (parts[i].End <= parts[i].Start)
+            {
+                long e = i + 1 < parts.Count ? parts[i + 1].Start : end;
+                parts[i] = parts[i] with { End = e > parts[i].Start ? e : parts[i].Start + 400 };
+            }
         var words = new List<Word>();
         string buf = ""; long ws = -1, we = 0;
         for (int i = 0; i < parts.Count; i++)
@@ -291,6 +298,9 @@ static class Lyrics
         var lf = ParseLyricsFile(yaml);
         Check(lf.Length == 1 && lf[0].Words.Length == 2, "lyricsfile words");
         Check(lf.Length == 1 && lf[0].Words[0].Text == "ab" && lf[0].Words[0].End == 300 && lf[0].Words[1].Start == 400, "lyricsfile syllable join");
+        var noEnds = ParseLyricsFile("lines:\n- text: \"ab cd\"\n  start_ms: 100\n  end_ms: 900\n  words:\n  - text: \"ab \"\n    start_ms: 100\n  - text: cd\n    start_ms: 400\n");
+        Check(noEnds.Length == 1 && noEnds[0].Words[0].End == 400 && noEnds[0].Words[1].End == 900 && noEnds[0].End == 900,
+              "lyricsfile words without end times last until the next word, the last one until the line ends");
 
         var t = new Playback("Song Name (Remastered 2011)", "Some Artist, Other", "", 200_000, true, 0, 0);
         Check(Matches(t, "Song Name", "Some Artist", 201_000), "match remaster");
