@@ -18,6 +18,8 @@
   <img src="docs/lyrics.gif" width="420" alt="The island lighting up each word as it's sung">
   <br>
   <img src="docs/song-start.gif" width="420" alt="A new song: the island springs open to show it, then settles back">
+  <br>
+  <img src="docs/player.gif" width="420" alt="Hovering: the artwork grows as the island opens into a player, then folds back">
 </p>
 
 ## What it does

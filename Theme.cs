@@ -26,13 +26,18 @@ static class Theme
 
 static class Shapes
 {
+    /// A rounded rectangle with Apple's continuous corners: each curve starts earlier than a circle's and eases out of the
+    /// straight edge, through the same point on the diagonal. With no straight edge to spare (a capsule) it's a plain circle.
     public static GraphicsPath Round(RectangleF r, float rad)
     {
         var p = new GraphicsPath();
-        rad = Math.Max(0.5f, Math.Min(rad, Math.Min(r.Width, r.Height) / 2));
-        float d = rad * 2;
-        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        float half = Math.Min(r.Width, r.Height) / 2;
+        rad = Math.Max(0.5f, Math.Min(rad, half));
+        float e = rad * Math.Clamp(half / rad, 1, 1.4f), c = (2.343f * rad - e) / 3; // e: where the curve starts, c: its handles
+        p.AddBezier(r.X, r.Y + e, r.X, r.Y + c, r.X + c, r.Y, r.X + e, r.Y);
+        p.AddBezier(r.Right - e, r.Y, r.Right - c, r.Y, r.Right, r.Y + c, r.Right, r.Y + e);
+        p.AddBezier(r.Right, r.Bottom - e, r.Right, r.Bottom - c, r.Right - c, r.Bottom, r.Right - e, r.Bottom);
+        p.AddBezier(r.X + e, r.Bottom, r.X + c, r.Bottom, r.X, r.Bottom - c, r.X, r.Bottom - e);
         p.CloseFigure();
         return p;
     }

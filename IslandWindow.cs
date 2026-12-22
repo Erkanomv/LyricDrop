@@ -10,7 +10,8 @@ namespace LyricDrop;
 /// - an opaque black capsule; content snug inside it with even, concentric margins; nothing drawn to its edge;
 /// - compact: artwork leading, the sung line in the middle, a waveform in the artwork's colour trailing; only as wide as it needs;
 /// - expanded: shown like an alert when a song starts, an enlarged version of compact (same relative placement) plus progress;
-/// - every size change is one spring (Apple's duration/bounce model); content fades/scales in after the shape moves, never jumps;
+/// - every size change is one spring (Apple's duration/bounce model); the artwork and waveform travel with it between the two
+///   layouts, and only the text cross-fades. Every part moves on from wherever it is, so interrupting a change never jumps;
 /// - motion only while something changes: a paused song stops the waveform, and the island ends after a minute paused.
 /// Click-through, never takes focus. Text is drawn once per line into images; frames only copy them.
 sealed class IslandWindow : LayeredForm
@@ -22,14 +23,15 @@ sealed class IslandWindow : LayeredForm
     const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
     const float CTRL_H = 46;                          // the playback controls row the island grows down into on hover
     const int HOVER_MS = 250, LEAVE_MS = 350;         // rest on it this long to open; away this long to close
+    const float SWELL_W = 10, SWELL_H = 3;            // it swells this much as soon as the cursor lands, before it opens
 
     readonly Action onHotkey, onFrame;
-    readonly Spring sw = new(), sh = new();
+    readonly Spring sw = new(), sh = new(), sm = new(); // width, height, and the way from compact (0) to expanded (100)
     float alpha, P = float.NaN, scroll, prevFrom = 1, prevOff;
     bool wordSync;
-    bool shown, expanded, wasExpanded, leaving;
-    long morphAt, swapAt, trackAt, playingAt, lineKey = long.MinValue, seenMorphAt = -1;
-    float lastInA, morphFromA; // content fades start from wherever the content is now, so quick changes never pop
+    bool shown, expanded, leaving, wasStill = true;
+    long morphAt, swapAt, trackAt, playingAt, lineKey = long.MinValue;
+    float compactA, expandA, sharedA; // how far in the compact text, the expanded text and the artwork + waveform are
     double lastMs;
     string trackKey = "", fontName;
     int builtVersion = -1;
@@ -41,9 +43,10 @@ sealed class IslandWindow : LayeredForm
     long artAt;                            // when the artwork last changed: old and new cross-fade
     const int ART_FADE_MS = 450;
     bool smooth;                           // something is moving this frame: place images at sub-pixel positions
+    RectangleF art;                        // where the artwork is this frame, on its way between the two layouts
     bool geoMoving;                        // the island's shape itself is moving (the artwork only moves then)
     bool hMoving;                          // only its height is moving (text rows move then)
-    float restDW;                          // how much wider the island will be once it stops (negative: narrower)
+    float restDW;                          // from the width right now to the compact island's resting width
     float suspendFade = 1;
     (float W, float H, float VW, float VH, float R)? handBack;
     float foldW, foldH, foldR;             // the panel's size and corner while it folds back into the island
@@ -58,16 +61,18 @@ sealed class IslandWindow : LayeredForm
     public RectangleF Pill { get; private set; }
     /// The playback buttons were clicked: 0 previous, 1 play/pause, 2 next.
     public Action<int> Control;
-    bool hovering, clickable;
+    bool near, hovering, clickable;                    // the cursor is on it; it has opened; it takes clicks
     long overSince = -1, awaySince = -1;
     Point mouse;                                       // the cursor, in this window's own coordinates
     readonly RectangleF[] ctrl = new RectangleF[3];   // where the buttons were last drawn
-    readonly float[] press = { 1, 1, 1 };             // each button's scale: shrinks a little while held
+    readonly Spring[] push = { new(), new(), new() }, slide = { new(), new(), new() }; // each button's scale in %, and its nudge
+    readonly float[] glow = new float[3];             // how lit each button is by the cursor
+    bool buttonsMoving;
     int pressed = -1;
     float playMorph = -1;                             // 0 shows play, 1 shows pause; in between while one replaces the other
     bool shownPaused, optimisticPaused;
     long optimisticAt = long.MinValue / 2, clock;     // a click on play/pause shows its result before Spotify confirms it
-    static readonly bool holdOpen = Environment.GetCommandLineArgs().Contains("--hover"); // --demo --hover: held open, for screenshots
+    static readonly bool holdOpen = Environment.GetCommandLineArgs().Contains("--hover"); // --demo --hover: opens and closes by itself, for recordings
     /// The artwork's colour, used as the panel's accent.
     public Color Tint => Mix(tintFrom, tint, ArtT);
 
@@ -76,7 +81,7 @@ sealed class IslandWindow : LayeredForm
     /// The settings panel folds back: the island carries on from the panel's size and speed, so it's one motion.
     public void TakeOver(float w, float h, float vw, float vh, float radius)
     {
-        lastInA = 0;
+        compactA = expandA = sharedA = 0;
         handBack = (w, h, vw, vh, radius);
         Suspended = false;
         RaiseTopmost();
@@ -86,7 +91,7 @@ sealed class IslandWindow : LayeredForm
     public void Regrow()
     {
         if (Visible) Hide();
-        shown = false; lastInA = 0; Suspended = false;
+        shown = false; compactA = expandA = sharedA = 0; Suspended = false;
     }
 
     static Color Mix(Color a, Color b, float t) => Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
@@ -204,6 +209,8 @@ sealed class IslandWindow : LayeredForm
         long now = (long)nowMs;
         clock = now;
         float dt = lastMs == 0 ? 0.016f : (float)Math.Min(0.05, (nowMs - lastMs) / 1000.0);
+        if (wasStill) dt = Math.Min(dt, 0.012f); // coming from the slow idle check: start moving from now, not from 50 ms ago
+        wasStill = true;
         lastMs = nowMs;
 
         if (pb is { Playing: true }) playingAt = now;
@@ -239,7 +246,7 @@ sealed class IslandWindow : LayeredForm
             foldW = hb.W; foldH = hb.H; foldR = hb.R;
             if (!shown) { shown = true; alpha = 1; }
             // back from settings: fold into the compact island, not a song banner that ran out while the panel was open
-            expanded = wasExpanded = false; trackAt = Math.Min(trackAt, now - BANNER_MS);
+            expanded = false; sm.Reset(0); trackAt = Math.Min(trackAt, now - BANNER_MS);
             leaving = false; morphAt = now;
         }
         if (shown && !Visible) { Show(); RaiseTopmost(); }
@@ -250,10 +257,9 @@ sealed class IslandWindow : LayeredForm
         {
             // grows out of a small pill, like the island waking up
             Show(); RaiseTopmost(); shown = true; leaving = false;
-            sw.Reset(SEED_W); sh.Reset(H); alpha = 0; morphAt = now; expanded = wasExpanded = false;
+            sw.Reset(SEED_W); sh.Reset(H); sm.Reset(0); alpha = 0; morphAt = now; expanded = false;
         }
-        if (!has && !leaving) { leaving = true; morphAt = now; wasExpanded = expanded; }
-        else if (has && leaving) { leaving = false; morphAt = now; wasExpanded = expanded; }
+        if (has == leaving) { leaving = !has; morphAt = now; }
 
         var fam = f.Family; var style = f.Style;
         var subFam = f.Name == "System" ? Fonts.UiRegular : fam;
@@ -291,31 +297,31 @@ sealed class IslandWindow : LayeredForm
         }
         if (pb != null)
         {
-            title ??= Bake(pb.Title, null, fam, style, TITLE_PX * P, Color.White, false, false);
-            artist ??= Bake(string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, null, subFam, FontStyle.Regular, SUB_PX * P, Theme.Secondary, false, false);
+            title ??= Bake(pb.Title, null, fam, style, TITLE_PX * P, Color.White, false, true);
+            artist ??= Bake(string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, null, subFam, FontStyle.Regular, SUB_PX * P, Theme.Secondary, false, true);
         }
 
         bool open = banner || hovering;
-        if (open != expanded) { wasExpanded = expanded; expanded = open; morphAt = now; }
+        if (open != expanded) { expanded = open; morphAt = now; }
 
-        // ---- shape: one spring for width and height (Apple: duration 0.5 s, bounce 0.2 to expand; calmer for line widths) ----
+        // ---- shape: one spring for width and height (Apple: duration 0.5 s, bounce 0.2 to expand; calmer to close and for line widths) ----
         float textRoom = MAX_W - (M + ART + 10 + 12 + WAVE_W + M + 2);
         float compactW = Math.Clamp(M + ART + 10 + Math.Min(cur?.Width / P ?? 0, textRoom) + 12 + WAVE_W + M + 2, MIN_W, MAX_W);
-        float tw = leaving ? SEED_W : expanded ? XW : compactW, th = leaving ? H : expanded ? (hovering ? XH + CTRL_H : XH) : H;
         // every width the island comes to rest at is a whole number of pixels, odd or even like the screen's width, so a
         // centred island's edge (and the artwork on it) rests exactly on a pixel: nothing has to snap once it stops
-        float twPx = MathF.Round(tw * P);
-        if ((((int)twPx - mon.Width) & 1) != 0) twPx += 1;
-        tw = twPx / P;
-        bool morphing = now - morphAt < 700;
-        float dur = morphing ? 0.5f : 0.42f, bounce = morphing ? 0.2f : 0.1f;
-        bool wMove = sw.Step(tw, dt, dur, bounce), hMove = sh.Step(th, dt, dur, bounce), moving = wMove || hMove;
+        float Whole(float v) { float px = MathF.Round(v * P); return (((int)px - mon.Width) & 1) != 0 ? px + 1 : px; }
+        float swell = near && !expanded && !leaving ? 1 : 0;
+        float tw = Whole(leaving ? SEED_W : expanded ? XW : compactW + swell * SWELL_W) / P;
+        float th = leaving ? H : expanded ? (hovering ? XH + CTRL_H : XH) : H + swell * SWELL_H;
+        var (dur, bounce) = expanded ? (0.5f, 0.2f) : now - morphAt < 700 ? (0.45f, 0.12f) : (0.42f, 0.1f);
+        bool wMove = sw.Step(tw, dt, dur, bounce), hMove = sh.Step(th, dt, dur, bounce), mMove = sm.Step(expanded ? 100 : 0, dt, dur, bounce);
+        bool moving = wMove || hMove || mMove;
         geoMoving = moving; hMoving = hMove;
 
         alpha = leaving ? (sw.X < SEED_W + 30 ? Math.Max(0, alpha - dt / 0.15f) : alpha) : Math.Min(1, alpha + dt / 0.12f);
         if (leaving && alpha <= 0)
         {
-            Hide(); FreeSurface(); shown = false; leaving = false; lastInA = 0;
+            Hide(); FreeSurface(); shown = false; leaving = false; compactA = expandA = sharedA = 0;
             Free(ref cur); Free(ref prev); lineKey = long.MinValue;
             return false;
         }
@@ -330,10 +336,17 @@ sealed class IslandWindow : LayeredForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.NearestNeighbor; // text/art copies are 1:1 at whole pixels
         float w = sw.X * P, h = sh.X * P;
-        restDW = tw * P - w;
-        float since = (now - morphAt) / 1000f;
-        float swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS ? 1 : 0;
-        smooth = moving || swapping > 0 || since < 0.45f;
+        restDW = Whole(compactW) - w;
+        // text cross-fades: the old layout leaves quickly, and the new one starts once the old is half gone, so the island is
+        // never empty and the two never read on top of each other
+        float Fade(float v, bool on, float sec) => on ? Math.Min(1, v + dt / sec) : Math.Max(0, v - dt / 0.12f);
+        float c0 = compactA, x0A = expandA, s0 = sharedA;
+        if (leaving || expanded || expandA < 0.4f) compactA = Fade(compactA, !leaving && !expanded, 0.26f);
+        if (leaving || !expanded || compactA < 0.4f) expandA = Fade(expandA, !leaving && expanded, 0.24f);
+        sharedA = Fade(sharedA, !leaving, 0.18f);
+        bool fading = compactA != c0 || expandA != x0A || sharedA != s0;
+        bool swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS;
+        smooth = moving || swapping || fading;
         float x0 = s.IslandLeft ? MathF.Round(3 * P) : (ww - w) / 2, y0 = s.IslandNotch ? 0 : 2;
         var pill = new RectangleF(x0, y0, w, h);
         float r = XR * P, ear = 0;
@@ -346,25 +359,25 @@ sealed class IslandWindow : LayeredForm
         // a notch's flat top starts above the window, so its edge row is solid black with no smoothed, see-through line
         DrawCapsule(g, ear > 0 ? new RectangleF(pill.X, pill.Y - 3, pill.Width, pill.Height + 3) : pill, r, ear, moving || ArtT < 1);
 
-        // content: the outgoing layout fades out fast, the incoming one fades and scales in once the shape is under way
-        // fades start from the content's current strength: a change that interrupts another one never flashes or dips
-        if (morphAt != seenMorphAt) { seenMorphAt = morphAt; morphFromA = lastInA; }
-        bool sameLayout = wasExpanded == expanded;
-        float inA = leaving ? morphFromA * Math.Max(0, 1 - since / 0.12f)
-                  : sameLayout ? morphFromA + (1 - morphFromA) * Ease(since / 0.28f)
-                  : Ease((since - 0.12f) / 0.28f);
-        float outA = !sameLayout && !leaving ? morphFromA * Math.Max(0, 1 - since / 0.12f) : 0;
-        lastInA = inA;
         var clip = g.Save();
         g.SetClip(pill);
-        Busy = moving || alpha < 1 || inA < 1 || outA > 0 || swapping > 0 || ArtT < 1 || hovering; // hovered: buttons follow the cursor
-        bool animating = Busy || !paused;
+        bool animating = !paused || hovering;
+        buttonsMoving = false;
         for (int i = 0; i < 3; i++) ctrl[i] = RectangleF.Empty;
+        shownPaused = now - optimisticAt < 1500 ? optimisticPaused : paused;
         if (pb != null)
         {
-            if (expanded) { DrawExpanded(g, pill, pb, inA, paused, now, dt); if (outA > 0) DrawCompact(g, pill, pos, karaoke, outA, paused, now, dt, ref animating); }
-            else { DrawCompact(g, pill, pos, karaoke, inA, paused, now, dt, ref animating); if (outA > 0) DrawExpanded(g, pill, pb, outA, paused, now, dt); }
+            float t = sm.X / 100, small = MathF.Round(ART * P), big = MathF.Round(XART * P), size = mMove ? Mix(small, big, t) : expanded ? big : small;
+            // even margins: the artwork sits as far from the top as from the side; on whole pixels whenever the shape is still
+            art = new RectangleF(pill.X + Mix(MathF.Round(M * P), MathF.Round(XM * P), t),
+                                 pill.Y + Mix(MathF.Round((H * P - small) / 2) + RowMid(pill) - H * P / 2, MathF.Round(XM * P), t), size, size);
+            DrawCompact(g, pill, pos, karaoke, Smooth(compactA), now, dt, ref animating);
+            DrawExpanded(g, pill, pb, Smooth(expandA), now, dt);
+            DrawShared(g, pill, t, mMove, Smooth(sharedA), now, dt);
         }
+        Busy = moving || alpha < 1 || fading || swapping || ArtT < 1 || buttonsMoving;
+        animating |= Busy;
+        wasStill = !animating;
         g.Restore(clip);
         EndFrame(left, slot.Top - (int)y0, (byte)(255 * alpha));
         Pill = new RectangleF(left + pill.X, slot.Top - (int)y0 + pill.Y, pill.Width, pill.Height);
@@ -380,6 +393,8 @@ sealed class IslandWindow : LayeredForm
         return new RectangleF(x, slot.Top, w, h);
     }
 
+    static float Smooth(float x) => x * x * (3 - 2 * x); // eases both ends of a fade, the same forwards and backwards
+    static float Mix(float a, float b, float t) => a + (b - a) * t;
     static float Ease(float x) { x = Math.Clamp(x, 0, 1); return 1 - (1 - x) * (1 - x) * (1 - x); } // ease-out cubic
 
     void DrawCapsule(Graphics g, RectangleF pill, float r, float ear, bool moving)
@@ -415,23 +430,30 @@ sealed class IslandWindow : LayeredForm
         g.Restore(st);
     }
 
-    void DrawCompact(Graphics g, RectangleF pill, long pos, bool karaoke, float a, bool paused, long now, float dt, ref bool animating)
+    /// Half the compact row's height, following the shape as it swells.
+    float RowMid(RectangleF pill) => Math.Min(pill.Height, (H + SWELL_H) * P) / 2;
+
+    /// The artwork and the waveform belong to both layouts, so they're drawn once and travel between their two places with
+    /// the shape: the artwork grows from the compact corner into the expanded one instead of being swapped.
+    void DrawShared(Graphics g, RectangleF pill, float t, bool moving, float a, long now, float dt)
+    {
+        bool useBig = moving || expanded; // in between, the big one is scaled down
+        DrawArt(g, useBig ? artBig : artSmall, useBig ? oldBig : oldSmall, art.X, art.Y, art.Width, art.Width * (XR - XM) / XART, a);
+        DrawWave(g, pill.Right - Mix(M + 2, XM + 4, t) * P - WAVE_W * P, pill.Y + Mix(RowMid(pill), (XM + 9) * P, t), a, shownPaused, now, dt);
+    }
+
+    void DrawCompact(Graphics g, RectangleF pill, long pos, bool karaoke, float a, long now, float dt, ref bool animating)
     {
         if (a <= 0.01f || cur == null) return;
-        float cy = pill.Y + Math.Min(pill.Height, H * P) / 2, m = MathF.Round(M * P);
-        // even margins: the artwork sits as far from the top as from the side; on whole pixels whenever the shape is still
-        float artY = pill.Y + MathF.Round((H * P - ART * P) / 2) + (Math.Min(pill.Height, H * P) - H * P) / 2;
-        DrawArt(g, artSmall, oldSmall, pill.X + m, artY, ART * P, ART_R * P, a);
-        float wx = pill.Right - (M + 2 + WAVE_W) * P;
-        DrawWave(g, wx, cy, a, paused, now, dt);
-
-        float tx = pill.X + MathF.Round(m + ART * P + 10 * P), viewW = wx - 12 * P - tx;
+        float cy = pill.Y + RowMid(pill), wx = pill.Right - (M + 2 + WAVE_W) * P;
+        float tx = pill.X + MathF.Round(MathF.Round(M * P) + ART * P + 10 * P), viewW = wx - 12 * P - tx;
         if (viewW < 4) return;
         // fit, centring and scrolling are decided against the width the island is heading to, which holds still while
         // it resizes; measured against the moving width, a long title jumped about as the island folded back from settings
         float viewRest = viewW + restDW;
         var st = g.Save();
-        g.IntersectClip(new RectangleF(tx, pill.Y, viewW, pill.Height));
+        float cx = Math.Max(tx, art.Right + 4 * P); // the growing artwork covers the line's start: end the line at its edge
+        g.IntersectClip(new RectangleF(cx, pill.Y, Math.Max(0, tx + viewW - cx), pill.Height));
         float swap = Ease((now - swapAt) / (float)SWAP_MS), lift = 7 * P;
         if (swap < 1 && prev != null)
         {
@@ -445,10 +467,11 @@ sealed class IslandWindow : LayeredForm
         else
         {
             float x = CenterX(cur, tx, viewW, viewRest);
-            if (cur.Width > viewRest) { x = tx - Marquee(now - swapAt, cur.Width - viewRest); animating = true; }
+            if (cur.Width > viewRest) { scroll = Marquee(now - swapAt, cur.Width - viewRest); x = tx - scroll; animating = true; }
             Blit(g, cur, cur.Lit, x, ny, a * sharp);
             Blit(g, cur, cur.Blur, x, ny, a * soft);
         }
+        if (cur.Width > viewRest) FadeEdges(g, cx, tx + viewW, pill.Y, pill.Height, scroll, cur.Width - viewRest);
         g.Restore(st);
     }
 
@@ -489,40 +512,35 @@ sealed class IslandWindow : LayeredForm
         Blit(g, t, t.Blur, x, y, a * soft);
     }
 
-    void DrawExpanded(Graphics g, RectangleF pill, Playback pb, float a, bool paused, long now, float dt)
+    void DrawExpanded(Graphics g, RectangleF pill, Playback pb, float a, long now, float dt)
     {
         if (a <= 0.01f || title == null) return;
-        float m = MathF.Round(XM * P), art = XART * P;
-        // scaled in from 96 %, around the island's centre, as the enlarged version of the compact layout
-        var st = g.Save();
-        if (a < 1)
-        {
-            float k = 0.96f + 0.04f * a, cx = pill.X + pill.Width / 2, cy = pill.Y + Math.Min(pill.Height, XH * P) / 2;
-            g.TranslateTransform(cx, cy); g.ScaleTransform(k, k); g.TranslateTransform(-cx, -cy);
-            g.InterpolationMode = InterpolationMode.Bilinear; // scaled copies only during the 0.3 s scale-in
-        }
-        float x = pill.X + (pill.Width - XW * P) / 2, y = pill.Y + Math.Min(0, (pill.Height - XH * P) / 2); // lay out at full size
-        // concentric: the artwork's corner radius is the island's radius minus the margin
-        DrawArt(g, artBig, oldBig, x + m, y + m, art, (XR - XM) * P, a);
-        float tx = x + MathF.Round(m + art + 12 * P), right = x + MathF.Round(XW * P - m - 4 * P);
-        DrawWave(g, right - WAVE_W * P, y + m + 9 * P, a, paused, now, dt);
+        // the text stays attached to the artwork and the right-hand side to the island's edge, so it all moves as one; it rises into place
+        float m = MathF.Round(XM * P), y = pill.Y + (1 - a) * 5 * P, tx = art.Right + MathF.Round(12 * P), right = pill.Right - MathF.Round(m + 4 * P);
+        if (right - WAVE_W * P - 10 * P - tx < 4) return;
         var clip = g.Save();
         g.IntersectClip(new RectangleF(tx, y, right - WAVE_W * P - 10 * P - tx, XH * P));
         // a new song: the old title and artist rise and fade, the new ones rise in
         float sw2 = Ease((now - trackAt) / (float)SWAP_MS), lift = 6 * P * (1 - sw2);
         if (sw2 < 1 && prevTitle != null)
         {
-            Blit(g, prevTitle, prevTitle.Lit, tx, y + MathF.Round(m + 9 * P - prevTitle.CapMid) - 6 * P * sw2, a * (1 - sw2));
-            if (prevArtist != null) Blit(g, prevArtist, prevArtist.Lit, tx, y + MathF.Round(m + 27 * P - prevArtist.CapMid) - 6 * P * sw2, a * (1 - sw2));
+            Soft(g, prevTitle, tx, y + MathF.Round(m + 9 * P - prevTitle.CapMid) - 6 * P * sw2, a * (1 - sw2));
+            if (prevArtist != null) Soft(g, prevArtist, tx, y + MathF.Round(m + 27 * P - prevArtist.CapMid) - 6 * P * sw2, a * (1 - sw2));
         }
-        Blit(g, title, title.Lit, tx, y + MathF.Round(m + 9 * P - title.CapMid) + lift, a * sw2);
-        Blit(g, artist, artist.Lit, tx, y + MathF.Round(m + 27 * P - artist.CapMid) + lift, a * sw2);
+        float room = right - WAVE_W * P - 10 * P - tx;
+        void Row(Run t, float mid)
+        {
+            float over = t.Width - room, slid = over > 0 ? Marquee(now - Math.Max(trackAt, morphAt), over) : 0;
+            Soft(g, t, tx - slid, y + MathF.Round(m + mid * P - t.CapMid) + lift, a * sw2);
+            if (over > 0) FadeEdges(g, tx, tx + room, y + (m + (mid - 9) * P), 18 * P, slid, over);
+        }
+        Row(title, 9); Row(artist, 27);
         g.Restore(clip);
 
         // progress: elapsed, a capsule track, remaining, on one row level with the artwork's lower edge
         if (pb.DurationMs > 0)
         {
-            float rowY = y + m + art - 7 * P;
+            float rowY = y + m + (XART - 7) * P;
             // emptied before both labels are made: emptying it between them freed the first while it was still to be drawn
             if (times.Count > 16) { foreach (var v in times.Values) v.Dispose(); times.Clear(); }
             var t1 = Time(Fmt(pb.PositionMs)); var t2 = Time("-" + Fmt(Math.Max(0, pb.DurationMs - pb.PositionMs)));
@@ -543,70 +561,102 @@ sealed class IslandWindow : LayeredForm
             }
         }
 
-        // playback controls, while hovered: they rise into place and fade in as the island grows down to them
+        // playback controls, while hovered: they rise into place and come up to size as the island grows down to them
         float ca = a * Math.Clamp((pill.Height - XH * P) / (CTRL_H * P), 0, 1);
-        shownPaused = now - optimisticAt < 1500 ? optimisticPaused : paused;
+        if (ca <= 0.01f) { playMorph = -1; return; }
         float target = shownPaused ? 0 : 1;
-        playMorph = playMorph < 0 ? target : playMorph < target ? Math.Min(target, playMorph + dt / 0.22f) : Math.Max(target, playMorph - dt / 0.22f);
-        if (ca > 0.01f)
+        if (playMorph < 0) { playMorph = target; for (int i = 0; i < 3; i++) { push[i].Reset(100); slide[i].Reset(0); glow[i] = 0; } }
+        buttonsMoving |= playMorph != target;
+        playMorph = playMorph < target ? Math.Min(target, playMorph + dt / 0.22f) : Math.Max(target, playMorph - dt / 0.22f);
+        float cy = y + (XH + CTRL_H / 2 - 4) * P + (1 - ca) * 6 * P;
+        for (int i = 0; i < 3; i++)
         {
-            float cy = y + (XH + CTRL_H / 2 - 4) * P + (1 - ca) * 6 * P;
-            for (int i = 0; i < 3; i++)
+            var c = new PointF(pill.X + pill.Width / 2 + (i - 1) * 76 * P, cy);
+            float hr = (i == 1 ? 22 : 19) * P;
+            ctrl[i] = ca > 0.5f ? new RectangleF(c.X - hr, c.Y - hr, hr * 2, hr * 2) : RectangleF.Empty;
+            bool over = ctrl[i].Contains(mouse);
+            glow[i] += ((over ? 1 : 0) - glow[i]) * (1 - MathF.Exp(-dt * 16));
+            if (Math.Abs((over ? 1 : 0) - glow[i]) < 0.01f) glow[i] = over ? 1 : 0; else buttonsMoving = true;
+            buttonsMoving |= push[i].Step(pressed == i && over ? 84 : 100, dt, 0.3f, 0.35f);
+            buttonsMoving |= slide[i].Step(0, dt, 0.35f, 0.25f);
+            float k = push[i].X / 100 * (0.85f + 0.15f * ca), ia = ca * (0.86f + 0.14f * glow[i]); // a touch dim at rest, full white under the cursor
+            if (glow[i] > 0)
             {
-                var c = new PointF(x + XW * P / 2 + (i - 1) * 76 * P, cy);
-                float hr = (i == 1 ? 22 : 19) * P;
-                ctrl[i] = ca > 0.5f ? new RectangleF(c.X - hr, c.Y - hr, hr * 2, hr * 2) : RectangleF.Empty;
-                bool over = ctrl[i].Contains(mouse);
-                press[i] += ((pressed == i && over ? 0.86f : 1f) - press[i]) * (1 - MathF.Exp(-dt * 28));
-                if (over) using (var hb = new SolidBrush(Color.FromArgb((int)(20 * ca), 255, 255, 255))) g.FillEllipse(hb, c.X - hr, c.Y - hr, hr * 2, hr * 2);
-                float ia = ca * (over ? 1f : 0.86f); // a touch dim at rest, full white under the cursor
-                if (i != 1) Symbol(g, i, false, c, press[i], ia);
-                else
-                {
-                    float t = Ease(playMorph); // SF Symbols' replace: one shrinks and fades out as the other grows in
-                    if (t < 1) Symbol(g, 1, true, c, press[i] * (0.6f + 0.4f * (1 - t)), ia * (1 - t));
-                    if (t > 0) Symbol(g, 1, false, c, press[i] * (0.6f + 0.4f * t), ia * t);
-                }
+                float gr = hr * (0.9f + 0.1f * glow[i]) * push[i].X / 100;
+                using var hb = new SolidBrush(Color.FromArgb((int)(24 * ca * glow[i]), 255, 255, 255));
+                g.FillEllipse(hb, c.X - gr, c.Y - gr, gr * 2, gr * 2);
             }
+            c.X += slide[i].X * P;
+            if (i != 1) { Symbol(g, i, false, c, k, ia); continue; }
+            float t = Smooth(playMorph); // SF Symbols' replace: one shrinks and fades out as the other grows in
+            Symbol(g, 1, true, c, k * (1 - 0.4f * t), ia * (1 - t));
+            Symbol(g, 1, false, c, k * (0.6f + 0.4f * t), ia * t);
         }
-        g.Restore(st);
     }
 
-    /// Previous, play or pause, next: filled shapes with rounded joins, like SF Symbols' backward.fill, play.fill, pause.fill.
+    /// Text too long for its space runs out softly instead of being cut: the island is solid black, so a black fade over the
+    /// end does it. Each side only fades while there's more text past it.
+    void FadeEdges(Graphics g, float x0, float x1, float y, float h, float slid, float over)
+    {
+        void Side(float x, float dir, float past)
+        {
+            float w = 16 * P, a = Math.Clamp(past / (8 * P), 0, 1);
+            if (a <= 0.01f || x1 - x0 < 2 * w) return;
+            var r = new RectangleF(dir > 0 ? x : x - w, y, w, h);
+            using var b = new LinearGradientBrush(RectangleF.Inflate(r, 1, 0), Color.FromArgb(dir > 0 ? (int)(255 * a) : 0, 0, 0, 0), Color.FromArgb(dir > 0 ? 0 : (int)(255 * a), 0, 0, 0), 0f);
+            g.FillRectangle(b, r);
+        }
+        Side(x0, 1, slid); Side(x1, -1, over - slid);
+    }
+
+    /// Text coming or going: out of focus halfway, sharp once it's fully in.
+    void Soft(Graphics g, Run t, float x, float y, float a)
+    {
+        Blit(g, t, t.Lit, x, y, a * a);
+        Blit(g, t, t.Blur, x, y, 2 * a * (1 - a));
+    }
+
     /// Previous, play or pause, next, drawn like SF Symbols' backward.fill, play.fill, pause.fill and forward.fill:
-    /// filled shapes with rounded joins, centred on c and scaled by k (pressed buttons shrink a little).
+    /// softly rounded shapes, centred on c and scaled by k (pressed buttons shrink a little).
     void Symbol(Graphics g, int i, bool play, PointF c, float k, float a)
     {
         if (a <= 0.01f) return;
-        var st = g.Save();
-        g.TranslateTransform(c.X, c.Y); g.ScaleTransform(k, k);
-        using var b = new SolidBrush(Color.FromArgb((int)(255 * a), 255, 255, 255));
-        using var pen = new Pen(b, 2.2f * P) { LineJoin = LineJoin.Round };
+        k *= P;
+        using var path = new GraphicsPath(FillMode.Winding); // one shape, filled once: overlapping parts don't show through
         void Tri(float x0, float x1, float h)
         {
-            var pts = new[] { new PointF(x0, -h), new PointF(x1, 0), new PointF(x0, h) };
-            g.FillPolygon(b, pts); g.DrawPolygon(pen, pts);
+            var v = new[] { new PointF(c.X + x0 * k, c.Y - h * k), new PointF(c.X + x1 * k, c.Y), new PointF(c.X + x0 * k, c.Y + h * k) };
+            path.StartFigure();
+            for (int n = 0; n < 3; n++)
+            {
+                // each corner is cut 2.6 points along both edges and joined with a curve
+                var p = v[n];
+                PointF Toward(PointF q, float t) => new(Mix(p.X, q.X, t), Mix(p.Y, q.Y, t));
+                PointF Cut(PointF q) => Toward(q, 2.6f * k / MathF.Sqrt((q.X - p.X) * (q.X - p.X) + (q.Y - p.Y) * (q.Y - p.Y)));
+                PointF from = Cut(v[(n + 2) % 3]), to = Cut(v[(n + 1) % 3]);
+                path.AddBezier(from, Toward(from, 0.33f), Toward(to, 0.33f), to);
+            }
+            path.CloseFigure();
         }
-        if (i == 1 && play) Tri(-7 * P, 10 * P, 11 * P); // sits a little right of centre, where the eye puts a triangle's middle
+        if (i == 1 && play) Tri(-8.5f, 13, 13); // sits a little right of centre, where the eye puts a triangle's middle
         else if (i == 1)
-        {
-            float bw = 5 * P, bh = 21 * P, gap = 5.5f * P;
-            foreach (var bx in new[] { -gap / 2 - bw, gap / 2 })
-                using (var bar = Shapes.Round(new RectangleF(bx, -bh / 2, bw, bh), 1.8f * P)) g.FillPath(b, bar);
-        }
-        else { float d = i == 2 ? 1 : -1, w = 9.5f * P, h = 7.5f * P; Tri(-d * w, 0, h); Tri(0, d * w, h); }
-        g.Restore(st);
+            foreach (float bx in new[] { -8.25f, 2.75f })
+                using (var bar = Shapes.Round(new RectangleF(c.X + bx * k, c.Y - 10.5f * k, 5.5f * k, 21 * k), 1.8f * k)) path.AddPath(bar, false);
+        else { float d = i == 2 ? 1 : -1; Tri(-d * 11, d * 1.5f, 9); Tri(-d * 0.5f, d * 12, 9); } // two, pointing the way it skips
+        using var b = new SolidBrush(Color.FromArgb((int)(255 * a), 255, 255, 255));
+        g.FillPath(b, path);
     }
 
     /// Opens the island with its controls when a free cursor rests on it. A game that hides the cursor or locks it to its
     /// window never sets it off, and neither does passing over it with a button held. Clicks only land while it's open.
     void Hover(bool allowed, long now)
     {
-        if (holdOpen) { hovering = allowed; return; } // never takes clicks or reads the mouse
+        if (holdOpen) { near = allowed && now % 4500 < 2750; hovering = near && now % 4500 > HOVER_MS; return; } // never takes clicks or reads the mouse
         var cp = new Point(-1, -1);
         bool free = allowed && CursorFree(out cp);
         var hit = Pill; hit.Inflate(6 * P, 6 * P);
         bool over = free && hit.Contains(cp) && (hovering || (Native.GetAsyncKeyState(0x01) & 0x8000) == 0);
+        near = over;
         if (over) { awaySince = -1; if (overSince < 0) overSince = now; if (now - overSince >= HOVER_MS) hovering = true; }
         else
         {
@@ -650,6 +700,8 @@ sealed class IslandWindow : LayeredForm
         if (hovering && e.Button == MouseButtons.Left && i >= 0 && i == pressed)
         {
             if (i == 1) { optimisticPaused = !shownPaused; optimisticAt = clock; }
+            else slide[i].V += (i - 1) * 150; // skips lean the way they go
+            push[i].V -= 220; // even the quickest click is seen
             Control?.Invoke(i);
         }
         pressed = -1;
@@ -692,7 +744,18 @@ sealed class IslandWindow : LayeredForm
     void OneArt(Graphics g, Bitmap img, float x, float y, float size, float rad, float a)
     {
         if (a <= 0.01f) return;
-        if (img != null) { Place(g, img, new RectangleF(0, 0, img.Width, img.Height), x, y, a); return; }
+        if (img != null && img.Width == (int)size) { Place(g, img, new RectangleF(0, 0, img.Width, img.Height), x, y, a); return; }
+        if (img != null)
+        {
+            // on its way between the two layouts: the same picture, scaled
+            var im = g.InterpolationMode; var po = g.PixelOffsetMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.PixelOffsetMode = PixelOffsetMode.Half;
+            pts[0] = new PointF(x, y); pts[1] = new PointF(x + size, y); pts[2] = new PointF(x, y + size);
+            fade.SetColorMatrix(new ColorMatrix { Matrix33 = Math.Min(1, a) });
+            g.DrawImage(img, pts, new RectangleF(0, 0, img.Width, img.Height), GraphicsUnit.Pixel, fade);
+            g.InterpolationMode = im; g.PixelOffsetMode = po;
+            return;
+        }
         using var path = Shapes.Round(new RectangleF(x, y, size, size), rad);
         using var b = new SolidBrush(Color.FromArgb((int)(255 * a), 44, 44, 46));
         g.FillPath(b, path);
