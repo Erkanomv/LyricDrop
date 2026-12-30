@@ -66,15 +66,21 @@ sealed class MediaReader
         }
     }
 
+    static bool IsPlayer(string id) => id.Contains("Spotify", StringComparison.OrdinalIgnoreCase) || IsRustify(id);
+    static bool IsRustify(string id) => id.Contains("Rustify", StringComparison.OrdinalIgnoreCase);
+    static bool IsPlaying(GlobalSystemMediaTransportControlsSession s) => s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
     async Task Poll(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
-        var s = mgr.GetSessions().FirstOrDefault(x => x.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
+        var all = mgr.GetSessions().Where(x => IsPlayer(x.SourceAppUserModelId)).ToList();
+        // Spotify and Rustify can both be open: follow the one that plays, else stay with the last one
+        var s = all.FirstOrDefault(IsPlaying) ?? all.FirstOrDefault(x => x.SourceAppUserModelId == session?.SourceAppUserModelId) ?? all.FirstOrDefault();
         session = s;
         if (s == null) { Current = null; lastKey = null; return; }
 
         var props = await s.TryGetMediaPropertiesAsync();
         var tl = s.GetTimelineProperties();
-        bool playing = s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+        bool playing = IsPlaying(s);
         string title = props?.Title ?? "", artist = props?.Artist ?? "", album = props?.AlbumTitle ?? "";
         string key = artist + "\n" + title;
         long dur = (long)(tl.EndTime - tl.StartTime).TotalMilliseconds;
@@ -91,14 +97,14 @@ sealed class MediaReader
         else if (playing != prev.Playing) anchor = prev.PositionMs; // paused/resumed without a new sample
         else { anchor = prev.AnchorMs; tick = prev.AnchorTick; }
 
-        if (key != lastKey) { Cover = null; _ = LoadCover(props, title, artist, key); }
+        if (key != lastKey) { Cover = null; _ = LoadCover(props, title, artist, key, IsRustify(s.SourceAppUserModelId)); }
         lastKey = key; lastPos = tl.Position; lastUpd = tl.LastUpdatedTime;
         Current = new Playback(title, artist, album, dur, playing, anchor, tick);
     }
 
     /// A sharp cover: Apple's 600 px artwork when the song clearly matches (like SpotOnFy),
     /// else Spotify's own thumbnail with the Spotify logo strip cut off.
-    async Task LoadCover(GlobalSystemMediaTransportControlsSessionMediaProperties props, string title, string artist, string key)
+    async Task LoadCover(GlobalSystemMediaTransportControlsSessionMediaProperties props, string title, string artist, string key, bool clean)
     {
         Bitmap found = null;
         try { found = await ITunesCover(title, artist); }
@@ -110,8 +116,8 @@ sealed class MediaReader
                 using var ras = await props.Thumbnail.OpenReadAsync();
                 using var st = ras.AsStreamForRead();
                 using var img = Image.FromStream(st);
-                // Spotify stamps its logo along the bottom: keep the square above it
-                int side = (int)(img.Height * 0.8);
+                // Spotify stamps its logo along the bottom: keep the square above it (Rustify's cover is clean)
+                int side = clean ? Math.Min(img.Width, img.Height) : (int)(img.Height * 0.8);
                 found = Square(img, new Rectangle((img.Width - side) / 2, 0, side, side));
             }
         }
