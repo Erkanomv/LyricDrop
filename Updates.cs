@@ -97,8 +97,7 @@ sealed class Updates
     {
         // written by the release build in the form of GitHub's API, which itself only answers 60 times an hour per connection
         using var r = await Lyrics.Http.GetAsync(Releases + "latest/download/latest.json");
-        if (r.StatusCode == System.Net.HttpStatusCode.NotFound) return null; // a release that's still being put up
-        r.EnsureSuccessStatusCode();
+        r.EnsureSuccessStatusCode(); // GitHub can say "not found" for some minutes after a release: that's a failed look, not "up to date"
         return Read(await r.Content.ReadAsStringAsync(), Have);
     }
 

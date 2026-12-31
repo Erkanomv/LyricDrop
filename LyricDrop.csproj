@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LyricDrop</AssemblyName>
     <RootNamespace>LyricDrop</RootNamespace>
-    <Version>1.0.15</Version> <!-- same as the next tag: the app compares it with the newest release -->
+    <Version>1.0.16</Version> <!-- same as the next tag: the app compares it with the newest release -->
     <ApplicationIcon>LyricDrop.ico</ApplicationIcon>
     <!-- keep memory low: no ICU, no background GC thread, workstation GC -->
     <InvariantGlobalization>true</InvariantGlobalization>
