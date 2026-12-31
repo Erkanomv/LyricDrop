@@ -128,7 +128,7 @@ sealed class IslandWindow : LayeredForm
     /// Where each word starts and how wide it is, words separated by one space.
     static (float[] X, float[] W, float Width) WordLayout(string[] words, Font font, Graphics mg)
     {
-        mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        mg.TextRenderingHint = TextRenderingHint.AntiAlias;
         var fmt = StringFormat.GenericTypographic;
         float space = mg.MeasureString("a a", font, PointF.Empty, fmt).Width - mg.MeasureString("aa", font, PointF.Empty, fmt).Width, x = 0;
         var xs = new float[words.Length]; var ws = new float[words.Length];
@@ -138,6 +138,7 @@ sealed class IslandWindow : LayeredForm
 
     internal static Run Bake(string value, Line line, FontFamily fam, FontStyle style, float px, Color color, bool karaoke, bool blur)
     {
+        (fam, style) = Fonts.For(value, fam, style);
         var words = line != null ? line.Words.Select(w => w.Text).ToArray() : new[] { value };
         using var font = new Font(fam, px, style, GraphicsUnit.Pixel);
         var t = new Run { Value = value, Line = line, X = new float[words.Length], W = new float[words.Length], Pad = (int)Math.Ceiling(px * 0.5f) };
@@ -155,7 +156,7 @@ sealed class IslandWindow : LayeredForm
         {
             var bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppPArgb);
             using var g = Graphics.FromImage(bmp);
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.AntiAlias;
             using var br = new SolidBrush(c);
             for (int i = 0; i < words.Length; i++) g.DrawString(words[i], font, br, t.Pad + t.X[i], t.Pad, fmt);
             return bmp;

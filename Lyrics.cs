@@ -344,6 +344,11 @@ static class Lyrics
 
         Check(MediaReader.SameSong("Song (feat. X) - Remastered", "Main Artist, Other", "Song", "Main Artist & Friend") && !MediaReader.SameSong("Song", "A", "Other Song", "A"), "cover match");
 
+        if (Fonts.All.Count == 0) Fonts.Load(Path.Combine(AppContext.BaseDirectory, "fonts"));
+        FontRef bungee = Fonts.Get("Bungee"), mont = Fonts.Get("Montserrat");
+        Check(!Fonts.HasCyrillic(bungee.Family) && Fonts.HasCyrillic(mont.Family) && Fonts.HasCyrillic(Fonts.UiBold), "knows which fonts have Cyrillic");
+        Check(Fonts.For("\u0416 a", bungee.Family, bungee.Style).Family == mont.Family && Fonts.For("a", bungee.Family, bungee.Style).Family == bungee.Family,
+            "Cyrillic text leaves a font without Cyrillic, other text stays");
         Check(Spring.Test(), "spring settles, bounce overshoots a little, no bounce never overshoots");
         var fill = new IslandWindow.Run { Line = new Line("ab cd", 0, 2000, new[] { new Word("ab", 0, 1000), new Word("cd", 1000, 2000) }), X = new[] { 0f, 100 }, W = new[] { 80f, 80 } };
         Check(IslandWindow.LitX(fill, 0, false) == 0 && Math.Abs(IslandWindow.LitX(fill, 500, false) - 50) < 0.01f

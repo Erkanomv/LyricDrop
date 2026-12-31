@@ -50,7 +50,7 @@ Settings open out of the island and fold back into it when you close them.
 | Show island | Turns the island on or off |
 | Position | Centre, Left or Notch |
 | Size | 60 to 180 % |
-| Font | System, Bungee, Caveat, Comfortaa, Lilita One, Montserrat or Righteous |
+| Font | System, Bungee, Caveat, Comfortaa, Lilita One, Montserrat or Righteous. Bungee, Lilita One and Righteous have no Cyrillic letters, so Russian text uses Montserrat with them |
 | Lyrics timing | Moves the lyrics earlier or later, in 0.05 s steps |
 | Open at login | Starts LyricDrop with Windows. It's the same switch as Task Manager's Startup tab. |
 

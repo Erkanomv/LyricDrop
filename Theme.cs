@@ -153,6 +153,33 @@ static class Fonts
 
     public static FontRef Get(string name) => All.FirstOrDefault(f => f.Name == name) ?? All[0];
 
+    static readonly Dictionary<FontFamily, bool> cyrillic = new();
+
+    /// Bungee, Lilita One and Righteous have no Cyrillic letters, and Windows would swap in a thin system font for them.
+    /// Such text is drawn in Montserrat ExtraBold instead, all of it, so letters and punctuation match.
+    public static (FontFamily Family, FontStyle Style) For(string text, FontFamily fam, FontStyle style)
+    {
+        if (text == null || !text.Any(c => c is >= '\u0400' and <= '\u052F') || HasCyrillic(fam)) return (fam, style);
+        var m = Get("Montserrat"); // the system font if that file is gone
+        return (m.Family, m.Style);
+    }
+
+    public static bool HasCyrillic(FontFamily fam)
+    {
+        if (!cyrillic.TryGetValue(fam, out bool has))
+            cyrillic[fam] = has = !Outline(fam, "\u0416").SequenceEqual(Outline(fam, "\u0378")); // U+0378 is no letter: always the "missing" box
+        return has;
+    }
+
+    static PointF[] Outline(FontFamily fam, string s)
+    {
+        using var fmt = new StringFormat(StringFormat.GenericTypographic);
+        fmt.FormatFlags |= StringFormatFlags.NoFontFallback;
+        using var p = new GraphicsPath();
+        p.AddString(s, fam, (int)new[] { FontStyle.Regular, FontStyle.Bold, FontStyle.Italic, FontStyle.Bold | FontStyle.Italic }.First(fam.IsStyleAvailable), 100, PointF.Empty, fmt);
+        return p.PointCount == 0 ? Array.Empty<PointF>() : p.PathPoints;
+    }
+
     public static string Next(string name, int dir)
     {
         int i = All.IndexOf(Get(name));
