@@ -4,11 +4,11 @@ using System.Text.Json;
 
 namespace LyricDrop;
 
-/// Looks shortly after starting and every six hours. Nothing is downloaded until Update is clicked. The new exe has to match
+/// Looks shortly after starting and every half hour. Nothing is downloaded until Update is clicked. The new exe has to match
 /// the SHA-256 the release lists, and only the exe itself is replaced. All state changes happen on the UI thread.
 sealed class Updates
 {
-    public enum Step { None, Out, Getting, Ready, Failed }
+    public enum Step { None, Out, Getting, Ready, Done, Failed }
     public sealed record News(string Version, string Url, string Sha);
 
     const string Releases = "https://github.com/Erkanomv/LyricDrop/releases/";
@@ -20,12 +20,14 @@ sealed class Updates
     public News New { get; private set; }
     /// Goes up with every change of state, so a window can tell there's something new to show.
     public int Stamp { get; private set; }
-    public float Progress => progress;
+    public float Progress => State is Step.Ready or Step.Done ? 1 : progress;
     public event Action Changed;
     volatile float progress;
     bool looked, looking, fake;
 
     public bool Busy => State is Step.Getting or Step.Ready;
+    /// The ring is showing instead of the button.
+    public bool Ring => Busy || State == Step.Done;
     /// What the button says, or null when there's nothing to click.
     public string Button => State switch { Step.Out => "Update", Step.Failed => "Retry", _ => null };
     /// The notification's two lines.
@@ -33,11 +35,12 @@ sealed class Updates
     {
         Step.Getting => ("Updating", "LyricDrop " + New.Version),
         Step.Ready => ("Restarting", "LyricDrop " + New.Version),
+        Step.Done => ("Updated", "LyricDrop " + Have),
         Step.Failed => ("Update Failed", "Please try again"),
         _ => ("Update Available", "LyricDrop " + New?.Version),
     };
     /// The settings row: its label, and what it says when there's no button.
-    public string Label => State == Step.None ? "Software Update" : "LyricDrop " + New.Version;
+    public string Label => State is Step.None or Step.Done ? "Software Update" : "LyricDrop " + New.Version;
     public string Status => looking ? "Checking…" : looked ? "Up to date" : "Version " + Have;
 
     void Set(Step s) { State = s; Stamp++; Changed?.Invoke(); }
@@ -49,7 +52,7 @@ sealed class Updates
         while (true)
         {
             bool ok = await Look();
-            await Task.Delay(ok ? TimeSpan.FromHours(6) : TimeSpan.FromMinutes(10));
+            await Task.Delay(ok ? TimeSpan.FromMinutes(30) : TimeSpan.FromMinutes(5));
         }
     }
 
@@ -72,7 +75,7 @@ sealed class Updates
     /// The button: gets the new version and puts it in place. The app restarts itself once State is Ready.
     public async void Go()
     {
-        if (State == Step.None) { await Look(); return; }
+        if (State is Step.None or Step.Done) { await Look(); return; }
         if (Busy) return;
         progress = 0;
         Set(Step.Getting);
@@ -90,14 +93,20 @@ sealed class Updates
         catch (Exception e) { Log.Write("updating: " + e.Message); Set(Step.Failed); }
     }
 
-    /// --demo --update: a made-up new version, so the notification can be seen without one. Downloads nothing.
-    public async void Demo() { fake = looked = true; await Task.Delay(3000); New = new("9.9.9", "", ""); Set(Step.Out); }
+    /// --demo --update: this version, announced as if it were new, so the notification can be seen. Downloads nothing.
+    public async void Demo() { fake = looked = true; await Task.Delay(3000); New = new(Have, "", ""); Set(Step.Out); }
+
+    /// This copy was just started by an update: begin where the old one is, still saying "Restarting" ...
+    public void Resume() { New = new(Have, "", ""); State = Step.Ready; Stamp++; }
+    /// ... and say it's done once the old one is gone.
+    public void Finish() => Set(Step.Done);
 
     static async Task<News> Newest()
     {
         // written by the release build in the form of GitHub's API, which itself only answers 60 times an hour per connection
-        using var r = await Lyrics.Http.GetAsync(Releases + "latest/download/latest.json");
-        r.EnsureSuccessStatusCode(); // GitHub can say "not found" for some minutes after a release: that's a failed look, not "up to date"
+        // for some minutes after a release GitHub can still answer with the old one, or "not found": the changing end asks it afresh
+        using var r = await Lyrics.Http.GetAsync(Releases + "latest/download/latest.json?" + DateTime.UtcNow.Ticks);
+        r.EnsureSuccessStatusCode();
         return Read(await r.Content.ReadAsStringAsync(), Have);
     }
 
@@ -156,8 +165,8 @@ sealed class Updates
             try { File.Delete(f); } catch (Exception e) { Log.Write("tidying up: " + e.Message); }
     }
 
-    /// Starts the version that's now in place.
-    public static void Start() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Exe) { UseShellExecute = false });
+    /// Starts the version that's now in place. It takes over from this one: see App.HandOver.
+    public void Start() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Exe, fake ? "--demo --updated" : "--updated") { UseShellExecute = false });
 
     /// Self-check: only newer, complete releases from the right page count, and a wrong file never replaces the program.
     public static bool Test()

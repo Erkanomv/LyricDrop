@@ -24,7 +24,7 @@ sealed class IslandWindow : LayeredForm
     const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
     const float CTRL_H = 46;                          // the playback controls row the island grows down into on hover
     const int HOVER_MS = 250, LEAVE_MS = 350;         // rest on it this long to open; away this long to close
-    const int NOTICE_MS = 6000, NOTICE_HOVER_MS = 60; // an update notification stays this long, and its button is live sooner
+    const int NOTICE_MS = 6000, DONE_MS = 2600, NOTICE_HOVER_MS = 60; // an update notification stays this long, and its button is live sooner
     const float BTN_W = 76, BTN_H = 30;
     const float SWELL_W = 10, SWELL_H = 3;            // it swells this much as soon as the cursor lands, before it opens
 
@@ -67,11 +67,16 @@ sealed class IslandWindow : LayeredForm
     bool notice, noticeWanted;                         // the notification is up; it's waiting for a quiet moment
     long noticeAt, wordsAt;                            // when it came up; when its text last changed
     int noticeSeen;
-    float noticeA, busyA, got;                         // how far in it is; button (0) to ring (1); how much of the ring is drawn
+    float noticeA, busyA, got, doneA;                  // how far in it is; button (0) to ring (1); how much of the ring and of its check mark is drawn
+    bool resume; long resumedAt = long.MinValue / 2;   // started by an update: begins with the notification already up
     (string Title, string Text) words, oldWords;
     string noticeButton = "Update";
     Bitmap appIcon;
     readonly Dictionary<string, Run> notes = new();    // its text, by what it says
+    /// Starts with the notification exactly as the copy before the update left it.
+    public void Resume() => resume = true;
+    /// The notification is up and nothing in it is moving.
+    public bool NoticeStill => notice && noticeA >= 1 && !Busy;
     /// The playback buttons were clicked: 0 previous, 1 play/pause, 2 next.
     public Action<int> Control;
     bool near, hovering, clickable;                    // the cursor is on it; it has opened; it takes clicks
@@ -230,7 +235,7 @@ sealed class IslandWindow : LayeredForm
         if (pb is { Playing: true }) playingAt = now;
         if (Suspended)
         {
-            notice = noticeWanted = false; noticeSeen = Updates?.Stamp ?? 0; // the panel shows the update itself
+            notice = noticeWanted = false; noticeSeen = Updates?.State == Updates.Step.Ready ? -1 : Updates?.Stamp ?? 0; // the panel shows the update itself, but not the restart
             Hover(false, now); // the panel is the island now: close the controls, clicks go through again
             // the panel opens out of the island underneath: fade this last picture away on top of it (no redraw)
             if (!shown) Pill = SeedPill(mon, s);
@@ -289,7 +294,7 @@ sealed class IslandWindow : LayeredForm
             string song = pb.Title + "\n" + pb.Artist;
             if (song != trackKey)
             {
-                trackKey = song; trackAt = now;
+                trackKey = song; trackAt = resume || now - resumedAt < 5000 ? now - BANNER_MS : now; // after an update the song isn't new
                 Free(ref prevTitle); Free(ref prevArtist); prevTitle = title; prevArtist = artist; title = artist = null;
             }
         }
@@ -299,12 +304,13 @@ sealed class IslandWindow : LayeredForm
         bool banner = !compactOnly && now - trackAt < BANNER_MS && !leaving;
         Hover(!compactOnly && shown && !leaving, now);
         // it waits its turn: after a song's own banner, not while the controls are in use, and once the island has settled
-        if (noticeWanted && !compactOnly && !leaving && (notice || !playing || !banner && !hovering && now - morphAt > 900))
+        if (noticeWanted && !compactOnly && !leaving && (notice || !playing || Updates.State is Updates.Step.Ready or Updates.Step.Done || !banner && !hovering && now - morphAt > 900))
         {
-            if (!notice) { morphAt = now; busyA = got = 0; words = oldWords = default; push[3].Reset(100); glow[3] = 0; }
+            if (!notice) { morphAt = now; busyA = got = doneA = 0; words = oldWords = default; push[3].Reset(100); glow[3] = 0; }
             notice = true; noticeWanted = false; noticeAt = now;
         }
-        if (notice && (leaving || compactOnly || now - noticeAt > NOTICE_MS && !hovering)) { notice = false; morphAt = now; }
+        long stay = Updates?.State switch { Updates.Step.Ready => long.MaxValue, Updates.Step.Done => DONE_MS, _ => NOTICE_MS };
+        if (notice && (leaving || compactOnly || now - noticeAt > stay && !hovering)) { notice = false; morphAt = now; }
         var line = Held(set, pos);
         bool karaoke = !paused && line != null && line.Words.Length > 0;
         string text = karaoke ? line.Text : pb?.Title ?? "";
@@ -340,6 +346,11 @@ sealed class IslandWindow : LayeredForm
         float swell = near && !expanded && !notice && !leaving ? 1 : 0;
         float tw = Whole(leaving ? SEED_W : expanded || notice ? XW : compactW + swell * SWELL_W) / P;
         float th = leaving ? H : notice ? XH : expanded ? (hovering ? XH + CTRL_H : XH) : H + swell * SWELL_H;
+        if (resume && notice)
+        {
+            sw.Reset(tw); sh.Reset(th); alpha = noticeA = busyA = got = 1; words = Updates.Notice; wordsAt = 0; resumedAt = now;
+        }
+        resume = false;
         var (dur, bounce) = expanded || notice ? (0.5f, 0.2f) : now - morphAt < 700 ? (0.45f, 0.12f) : (0.42f, 0.1f);
         bool wMove = sw.Step(tw, dt, dur, bounce), hMove = sh.Step(th, dt, dur, bounce), mMove = sm.Step(expanded ? 100 : 0, dt, dur, bounce);
         bool moving = wMove || hMove || mMove;
@@ -653,7 +664,7 @@ sealed class IslandWindow : LayeredForm
         Row(words.Title, oldWords.Title, Fonts.UiBold, 16, Color.White, -9.5f);
         Row(words.Text, oldWords.Text, Fonts.UiRegular, 14, Theme.Secondary, 10);
 
-        bool busy = Updates.Busy;
+        bool busy = Updates.Ring;
         float b0 = busyA;
         busyA = busy ? Math.Min(1, busyA + dt / 0.3f) : Math.Max(0, busyA - dt / 0.3f);
         float want = busy ? Updates.Progress : 0;
@@ -680,6 +691,8 @@ sealed class IslandWindow : LayeredForm
             Blit(g, t, t.Lit, bx - t.Width / 2, cy - t.CapMid, la);
         }
         if (b > 0) Ring(g, bx, cy, 12.5f * P, 3 * P, got, a * b);
+        if (Updates.State == Updates.Step.Done && doneA < 1) { doneA = Math.Min(1, doneA + dt / 0.4f); buttonsMoving = true; }
+        if (doneA > 0) Check(g, bx, cy, Smooth(doneA), a);
         g.Restore(st);
     }
 
@@ -690,6 +703,17 @@ sealed class IslandWindow : LayeredForm
         if (part <= 0.005f) return;
         using var arc = new Pen(Theme.A(Theme.Blue, a), width) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         g.DrawArc(arc, cx - r, cy - r, r * 2, r * 2, -90, 360 * Math.Min(1, part));
+    }
+
+    /// The check mark that finishes the ring, drawn in one stroke.
+    void Check(Graphics g, float cx, float cy, float part, float a)
+    {
+        PointF p0 = new(cx - 5 * P, cy + 0.4f * P), p1 = new(cx - 1.4f * P, cy + 4 * P), p2 = new(cx + 5.2f * P, cy - 3.8f * P);
+        const float bend = 0.35f; // the short side's share of the stroke
+        PointF On(PointF u, PointF v, float t) => new(Mix(u.X, v.X, t), Mix(u.Y, v.Y, t));
+        using var pen = new Pen(Theme.A(Theme.Blue, a), 2.6f * P) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        if (part <= bend) g.DrawLine(pen, p0, On(p0, p1, part / bend));
+        else g.DrawLines(pen, new[] { p0, p1, On(p1, p2, (part - bend) / (1 - bend)) });
     }
 
     Run Note(string s, FontFamily fam, float px, Color c) =>

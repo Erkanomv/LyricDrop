@@ -6,6 +6,8 @@ namespace LyricDrop;
 
 static class Program
 {
+    public static Mutex Single; // held while running, so there's only ever one copy
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -20,7 +22,7 @@ static class Program
             return 0;
         }
 
-        using var single = new Mutex(true, "LyricDrop.SingleInstance", out bool first);
+        Single = new Mutex(true, "LyricDrop.SingleInstance", out bool first);
         if (!first) return 0;
 
         // never pop an error dialog over the game: log it and keep going
@@ -30,9 +32,8 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Fonts.Load(Path.Combine(AppContext.BaseDirectory, "fonts"));
-        var app = new App(args.Contains("--demo"));
-        Application.Run(app);
-        if (app.Restart) { single.Dispose(); Updates.Start(); } // after an update; the new copy would quit if this one still counted as running
+        Application.Run(new App(args.Contains("--demo"), args.Contains("--updated")));
+        Single.Dispose();
         return 0;
     }
 }
@@ -47,7 +48,7 @@ sealed class App : ApplicationContext
     readonly NotifyIcon tray;
     readonly bool demo;
     public readonly Updates Updates = new();
-    public bool Restart { get; private set; }
+    bool handingOver, quitting;
 
     static readonly LyricSet DemoSet = Lyrics.Sample(
         "Lights come up across the city", "Every word lands right on time",
@@ -69,7 +70,7 @@ sealed class App : ApplicationContext
     volatile bool framePending; // a frame message is queued and not yet drawn: don't queue another
     volatile float minFrameMs = 7.5f; // shapes and fades: up to ~125 fps; the lyric fill alone: ~66 fps, to keep CPU low
 
-    public App(bool demo)
+    public App(bool demo, bool updated)
     {
         this.demo = demo;
         Media = new MediaReader(demo);
@@ -87,6 +88,7 @@ sealed class App : ApplicationContext
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => { var old = tray.Icon; tray.Icon = TrayIcon(); old?.Dispose(); };
         if (!demo) Autostart.Refresh();
         Updates.Changed += UpdateChanged;
+        if (updated) TakeOver();
         if (!demo) Updates.Watch();
         else if (Environment.GetCommandLineArgs().Contains("--update")) Updates.Demo();
         tray.ContextMenuStrip = new ContextMenuStrip();
@@ -103,13 +105,42 @@ sealed class App : ApplicationContext
         Log.Write(demo ? "demo mode" : "watching Spotify");
     }
 
-    async void UpdateChanged()
+    void UpdateChanged()
     {
         menu.MarkDirty();
-        if (demo || Restart || Updates.State != Updates.Step.Ready) return;
-        Restart = true;
-        await Task.Delay(1500); // long enough to read "Restarting"
+        if (!handingOver && Updates.State == Updates.Step.Ready) HandOver();
+    }
+
+    const string HandOverName = "LyricDrop.HandOver";
+
+    /// An update restarts without a gap: this copy keeps "Restarting" on screen until the new one has drawn the very same
+    /// picture on top of it, and only then goes. The new one carries on from there.
+    async void HandOver()
+    {
+        handingOver = true;
+        CloseMenu(true); // settings fold straight into the notification
+        using var there = new EventWaitHandle(false, EventResetMode.ManualReset, HandOverName);
+        var t = Stopwatch.StartNew();
+        while (S.Island && !island.NoticeStill && t.ElapsedMilliseconds < 3000) await Task.Delay(15);
+        Native.UnregisterHotKey(island.Handle, 1); // both belong to the new copy from here on
+        Program.Single.Dispose();
+        try { Updates.Start(); }
+        catch (Exception e) { Log.Write("restarting: " + e.Message); Quit(); return; }
+        t.Restart();
+        while (!there.WaitOne(0) && t.ElapsedMilliseconds < 20_000) await Task.Delay(15); // its first start unpacks files, which takes a moment
         Quit();
+    }
+
+    /// The new copy's side.
+    async void TakeOver()
+    {
+        Updates.Resume();
+        island.Resume();
+        Tick(); // on screen now, exactly over the old copy's picture
+        await Task.Delay(50); // a few screen refreshes, so there's no moment with neither
+        if (EventWaitHandle.TryOpenExisting(HandOverName, out var there)) using (there) there.Set();
+        await Task.Delay(350);
+        Updates.Finish();
     }
 
     public string LyricStatus =>
@@ -230,7 +261,7 @@ sealed class App : ApplicationContext
 
     void CloseMenu(bool restoreFocus)
     {
-        if (!menu.Open) return;
+        if (!menu.Open || quitting) return;
         menu.Fold();
         Wake();
         if (restoreFocus && prevForeground != IntPtr.Zero && Native.IsWindow(prevForeground)) Native.SetForegroundWindow(prevForeground);
@@ -238,6 +269,7 @@ sealed class App : ApplicationContext
 
     public void Quit()
     {
+        quitting = true;
         Native.UnregisterHotKey(island.Handle, 1);
         tray.Visible = false;
         timer.Stop();
