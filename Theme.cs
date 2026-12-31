@@ -14,6 +14,7 @@ static class Theme
     public static readonly Color Secondary = Color.FromArgb(153, 235, 235, 245); // secondaryLabel: 60 %
     public static readonly Color Tertiary = Color.FromArgb(77, 235, 235, 245);   // tertiaryLabel: 30 %
     public static readonly Color Accent = Color.FromArgb(10, 132, 255);     // systemBlue (dark)
+    public static readonly Color Blue = Color.FromArgb(10, 132, 255);       // systemBlue (dark), the update button
     public static readonly Color Green = Color.FromArgb(48, 209, 88);       // systemGreen (dark), switch "on"
     public static readonly Color Red = Color.FromArgb(255, 69, 58);         // systemRed (dark)
     public static readonly Color Fill = Color.FromArgb(91, 120, 120, 128);  // systemFill: off switch, steppers

@@ -20,6 +20,8 @@
   <img src="docs/song-start.gif" width="420" alt="A new song: the island springs open to show it, then settles back">
   <br>
   <img src="docs/player.gif" width="420" alt="Hovering: the artwork grows as the island opens into a player, then folds back">
+  <br>
+  <img src="docs/update.gif" width="420" alt="A new version: the island opens with an Update button, which becomes a progress ring">
 </p>
 
 ## What it does
@@ -30,6 +32,7 @@
 - Rest your mouse on it and it opens down into a player with previous, play/pause and next. It won't open while a game hides or locks your cursor, and clicking it never takes focus from the window in front.
 - Put it in the centre, on the left, or hanging from the top edge like a MacBook notch.
 - It springs to the width of each line, and hides a minute after you pause.
+- When there's a new version, the island shows it for a few seconds after LyricDrop starts. Click **Update** there or in settings, and LyricDrop updates and restarts itself.
 
 ## Get started
 
@@ -53,6 +56,7 @@ Settings open out of the island and fold back into it when you close them.
 | Font | System, Bungee, Caveat, Comfortaa, Lilita One, Montserrat or Righteous. Bungee, Lilita One and Righteous have no Cyrillic letters, so Russian text uses Montserrat with them |
 | Lyrics timing | Moves the lyrics earlier or later, in 0.05 s steps |
 | Open at login | Starts LyricDrop with Windows. It's the same switch as Task Manager's Startup tab. |
+| Software Update | Shows a new version with an Update button. Click the row to check now. |
 
 ↑↓ choose a setting, ←→ change it, Space toggles, and Insert or Esc closes.
 
@@ -72,7 +76,9 @@ Settings open out of the island and fold back into it when you close them.
 
 **Credits and watermarks are left out.** Lines that aren't sung, like "Lyrics by …", "作词 : …", "Artist - Title", "Synced by …" or a website's address, are dropped from every source.
 
-**Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, the title and artist to Apple's iTunes Search to find artwork, and, with More lyric sources on, the title and artist to NetEase. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
+**Privacy.** LyricDrop sends the song's title, artist, album and length to LRCLIB to find lyrics, the title and artist to Apple's iTunes Search to find artwork, and, with More lyric sources on, the title and artist to NetEase. It asks this GitHub page for new versions when it starts and every six hours. Nothing else leaves your PC, and there's no account. Settings and a log are kept in `%APPDATA%\LyricDrop`.
+
+**Updates.** Nothing is downloaded until you click Update. LyricDrop then checks that the file matches the SHA-256 its release lists before replacing `LyricDrop.exe`. Your settings stay as they are.
 
 **Performance.** Under 1 % CPU in Task Manager while lyrics play, nothing while idle, and about 20 MB of memory.
 
@@ -86,7 +92,7 @@ You need the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0).
 dotnet publish -c Release -o app
 ```
 
-`LyricDrop.exe --demo` plays a made-up song, and `--selftest` runs the checks. Pushing a tag like `v1.0.7` builds a new release.
+`LyricDrop.exe --demo` plays a made-up song, `--demo --update` also shows a made-up update, and `--selftest` runs the checks. To release, set the version in `LyricDrop.csproj` and push the same number as a tag, like `v1.0.15`.
 
 ## Credits
 

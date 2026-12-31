@@ -12,6 +12,7 @@ namespace LyricDrop;
 /// - expanded: shown like an alert when a song starts, an enlarged version of compact (same relative placement) plus progress;
 /// - every size change is one spring (Apple's duration/bounce model); the artwork and waveform travel with it between the two
 ///   layouts, and only the text cross-fades. Every part moves on from wherever it is, so interrupting a change never jumps;
+/// - a new version is announced like a system alert: the island opens for a few seconds with an icon, two lines and one button;
 /// - motion only while something changes: a paused song stops the waveform, and the island ends after a minute paused.
 /// Click-through, never takes focus. Text is drawn once per line into images; frames only copy them.
 sealed class IslandWindow : LayeredForm
@@ -23,6 +24,8 @@ sealed class IslandWindow : LayeredForm
     const int BANNER_MS = 3500, HOLD_MS = 4000, PAUSE_END_MS = 60000, SWAP_MS = 380;
     const float CTRL_H = 46;                          // the playback controls row the island grows down into on hover
     const int HOVER_MS = 250, LEAVE_MS = 350;         // rest on it this long to open; away this long to close
+    const int NOTICE_MS = 6000, NOTICE_HOVER_MS = 60; // an update notification stays this long, and its button is live sooner
+    const float BTN_W = 76, BTN_H = 30;
     const float SWELL_W = 10, SWELL_H = 3;            // it swells this much as soon as the cursor lands, before it opens
 
     readonly Action onHotkey, onFrame;
@@ -59,14 +62,24 @@ sealed class IslandWindow : LayeredForm
     public bool Suspended;
     /// Where the capsule is on screen right now (or where it would grow from), so the panel can open out of it.
     public RectangleF Pill { get; private set; }
+    /// New versions, announced in the island.
+    public Updates Updates;
+    bool notice, noticeWanted;                         // the notification is up; it's waiting for a quiet moment
+    long noticeAt, wordsAt;                            // when it came up; when its text last changed
+    int noticeSeen;
+    float noticeA, busyA, got;                         // how far in it is; button (0) to ring (1); how much of the ring is drawn
+    (string Title, string Text) words, oldWords;
+    string noticeButton = "Update";
+    Bitmap appIcon;
+    readonly Dictionary<string, Run> notes = new();    // its text, by what it says
     /// The playback buttons were clicked: 0 previous, 1 play/pause, 2 next.
     public Action<int> Control;
     bool near, hovering, clickable;                    // the cursor is on it; it has opened; it takes clicks
     long overSince = -1, awaySince = -1;
     Point mouse;                                       // the cursor, in this window's own coordinates
-    readonly RectangleF[] ctrl = new RectangleF[3];   // where the buttons were last drawn
-    readonly Spring[] push = { new(), new(), new() }, slide = { new(), new(), new() }; // each button's scale in %, and its nudge
-    readonly float[] glow = new float[3];             // how lit each button is by the cursor
+    readonly RectangleF[] ctrl = new RectangleF[4];   // where the buttons were last drawn; the last is the notification's
+    readonly Spring[] push = { new(), new(), new(), new() }, slide = { new(), new(), new() }; // each button's scale in %, and its nudge
+    readonly float[] glow = new float[4];             // how lit each button is by the cursor
     bool buttonsMoving;
     int pressed = -1;
     float playMorph = -1;                             // 0 shows play, 1 shows pause; in between while one replaces the other
@@ -81,7 +94,7 @@ sealed class IslandWindow : LayeredForm
     /// The settings panel folds back: the island carries on from the panel's size and speed, so it's one motion.
     public void TakeOver(float w, float h, float vw, float vh, float radius)
     {
-        compactA = expandA = sharedA = 0;
+        compactA = expandA = sharedA = noticeA = 0;
         handBack = (w, h, vw, vh, radius);
         Suspended = false;
         RaiseTopmost();
@@ -91,7 +104,7 @@ sealed class IslandWindow : LayeredForm
     public void Regrow()
     {
         if (Visible) Hide();
-        shown = false; compactA = expandA = sharedA = 0; Suspended = false;
+        shown = false; compactA = expandA = sharedA = noticeA = 0; Suspended = false;
     }
 
     static Color Mix(Color a, Color b, float t) => Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
@@ -217,6 +230,7 @@ sealed class IslandWindow : LayeredForm
         if (pb is { Playing: true }) playingAt = now;
         if (Suspended)
         {
+            notice = noticeWanted = false; noticeSeen = Updates?.Stamp ?? 0; // the panel shows the update itself
             Hover(false, now); // the panel is the island now: close the controls, clicks go through again
             // the panel opens out of the island underneath: fade this last picture away on top of it (no redraw)
             if (!shown) Pill = SeedPill(mon, s);
@@ -237,6 +251,9 @@ sealed class IslandWindow : LayeredForm
             Free(ref cur); Free(ref prev); Free(ref title); Free(ref artist); Free(ref prevTitle); Free(ref prevArtist);
             foreach (var t in times.Values) t.Dispose();
             times.Clear();
+            foreach (var t in notes.Values) t.Dispose();
+            notes.Clear();
+            appIcon?.Dispose(); appIcon = null;
             capsule?.Dispose(); capsule = null;
             MakeArt(cover, false); lineKey = long.MinValue; // same artwork at the new size: no fade
         }
@@ -251,7 +268,9 @@ sealed class IslandWindow : LayeredForm
             leaving = false; morphAt = now;
         }
         if (shown && !Visible) { Show(); RaiseTopmost(); }
-        bool has = want && pb != null && !string.IsNullOrWhiteSpace(pb.Title) && now - playingAt < PAUSE_END_MS;
+        if (Updates != null && Updates.Stamp != noticeSeen) { noticeSeen = Updates.Stamp; noticeWanted = Updates.State != Updates.Step.None; }
+        bool playing = pb != null && !string.IsNullOrWhiteSpace(pb.Title) && now - playingAt < PAUSE_END_MS;
+        bool has = want && (playing || notice || noticeWanted && !compactOnly);
         if (!has && !shown) { Pill = SeedPill(mon, s); return false; }
 
         if (has && !shown)
@@ -279,6 +298,13 @@ sealed class IslandWindow : LayeredForm
         wordSync = set?.WordSync == true;
         bool banner = !compactOnly && now - trackAt < BANNER_MS && !leaving;
         Hover(!compactOnly && shown && !leaving, now);
+        // it waits its turn: after a song's own banner, not while the controls are in use, and once the island has settled
+        if (noticeWanted && !compactOnly && !leaving && (notice || !playing || !banner && !hovering && now - morphAt > 900))
+        {
+            if (!notice) { morphAt = now; busyA = got = 0; words = oldWords = default; push[3].Reset(100); glow[3] = 0; }
+            notice = true; noticeWanted = false; noticeAt = now;
+        }
+        if (notice && (leaving || compactOnly || now - noticeAt > NOTICE_MS && !hovering)) { notice = false; morphAt = now; }
         var line = Held(set, pos);
         bool karaoke = !paused && line != null && line.Words.Length > 0;
         string text = karaoke ? line.Text : pb?.Title ?? "";
@@ -302,7 +328,7 @@ sealed class IslandWindow : LayeredForm
             artist ??= Bake(string.IsNullOrWhiteSpace(pb.Artist) ? "Unknown artist" : pb.Artist, null, subFam, FontStyle.Regular, SUB_PX * P, Theme.Secondary, false, true);
         }
 
-        bool open = banner || hovering;
+        bool open = !notice && (banner || hovering);
         if (open != expanded) { expanded = open; morphAt = now; }
 
         // ---- shape: one spring for width and height (Apple: duration 0.5 s, bounce 0.2 to expand; calmer to close and for line widths) ----
@@ -311,10 +337,10 @@ sealed class IslandWindow : LayeredForm
         // every width the island comes to rest at is a whole number of pixels, odd or even like the screen's width, so a
         // centred island's edge (and the artwork on it) rests exactly on a pixel: nothing has to snap once it stops
         float Whole(float v) { float px = MathF.Round(v * P); return (((int)px - mon.Width) & 1) != 0 ? px + 1 : px; }
-        float swell = near && !expanded && !leaving ? 1 : 0;
-        float tw = Whole(leaving ? SEED_W : expanded ? XW : compactW + swell * SWELL_W) / P;
-        float th = leaving ? H : expanded ? (hovering ? XH + CTRL_H : XH) : H + swell * SWELL_H;
-        var (dur, bounce) = expanded ? (0.5f, 0.2f) : now - morphAt < 700 ? (0.45f, 0.12f) : (0.42f, 0.1f);
+        float swell = near && !expanded && !notice && !leaving ? 1 : 0;
+        float tw = Whole(leaving ? SEED_W : expanded || notice ? XW : compactW + swell * SWELL_W) / P;
+        float th = leaving ? H : notice ? XH : expanded ? (hovering ? XH + CTRL_H : XH) : H + swell * SWELL_H;
+        var (dur, bounce) = expanded || notice ? (0.5f, 0.2f) : now - morphAt < 700 ? (0.45f, 0.12f) : (0.42f, 0.1f);
         bool wMove = sw.Step(tw, dt, dur, bounce), hMove = sh.Step(th, dt, dur, bounce), mMove = sm.Step(expanded ? 100 : 0, dt, dur, bounce);
         bool moving = wMove || hMove || mMove;
         geoMoving = moving; hMoving = hMove;
@@ -322,7 +348,7 @@ sealed class IslandWindow : LayeredForm
         alpha = leaving ? (sw.X < SEED_W + 30 ? Math.Max(0, alpha - dt / 0.15f) : alpha) : Math.Min(1, alpha + dt / 0.12f);
         if (leaving && alpha <= 0)
         {
-            Hide(); FreeSurface(); shown = false; leaving = false; compactA = expandA = sharedA = 0;
+            Hide(); FreeSurface(); shown = false; leaving = false; compactA = expandA = sharedA = noticeA = 0;
             Free(ref cur); Free(ref prev); lineKey = long.MinValue;
             return false;
         }
@@ -341,11 +367,13 @@ sealed class IslandWindow : LayeredForm
         // text cross-fades: the old layout leaves quickly, and the new one starts once the old is half gone, so the island is
         // never empty and the two never read on top of each other
         float Fade(float v, bool on, float sec) => on ? Math.Min(1, v + dt / sec) : Math.Max(0, v - dt / 0.12f);
-        float c0 = compactA, x0A = expandA, s0 = sharedA;
-        if (leaving || expanded || expandA < 0.4f) compactA = Fade(compactA, !leaving && !expanded, 0.26f);
-        if (leaving || !expanded || compactA < 0.4f) expandA = Fade(expandA, !leaving && expanded, 0.24f);
-        sharedA = Fade(sharedA, !leaving, 0.18f);
-        bool fading = compactA != c0 || expandA != x0A || sharedA != s0;
+        float c0 = compactA, x0A = expandA, s0 = sharedA, n0 = noticeA;
+        bool compact = !expanded && !notice;
+        if (leaving || !compact || Math.Max(expandA, noticeA) < 0.4f) compactA = Fade(compactA, !leaving && compact, 0.26f);
+        if (leaving || !expanded || Math.Max(compactA, noticeA) < 0.4f) expandA = Fade(expandA, !leaving && expanded, 0.24f);
+        if (leaving || !notice || Math.Max(compactA, expandA) < 0.4f) noticeA = Fade(noticeA, !leaving && notice, 0.26f);
+        if (leaving || notice || noticeA < 0.4f) sharedA = Fade(sharedA, !leaving && !notice, 0.18f);
+        bool fading = compactA != c0 || expandA != x0A || sharedA != s0 || noticeA != n0;
         bool swapping = now - swapAt < SWAP_MS || now - trackAt < SWAP_MS;
         smooth = moving || swapping || fading;
         float x0 = s.IslandLeft ? MathF.Round(3 * P) : (ww - w) / 2, y0 = s.IslandNotch ? 0 : 2;
@@ -364,7 +392,7 @@ sealed class IslandWindow : LayeredForm
         g.SetClip(pill);
         bool animating = !paused || hovering;
         buttonsMoving = false;
-        for (int i = 0; i < 3; i++) ctrl[i] = RectangleF.Empty;
+        Array.Clear(ctrl);
         shownPaused = now - optimisticAt < 1500 ? optimisticPaused : paused;
         if (pb != null)
         {
@@ -376,6 +404,7 @@ sealed class IslandWindow : LayeredForm
             DrawExpanded(g, pill, pb, Smooth(expandA), now, dt);
             DrawShared(g, pill, t, mMove, Smooth(sharedA), now, dt);
         }
+        if (noticeA > 0) DrawNotice(g, pill, Smooth(noticeA), now, dt);
         Busy = moving || alpha < 1 || fading || swapping || ArtT < 1 || buttonsMoving;
         animating |= Busy;
         wasStill = !animating;
@@ -595,6 +624,96 @@ sealed class IslandWindow : LayeredForm
         }
     }
 
+    /// A new version, announced the way iOS announces something: app icon, two lines, one button. The contents come up to size
+    /// as the island opens, the icon held by its left edge and the button by its right. Once clicked, the button closes up
+    /// into the App Store's progress ring.
+    void DrawNotice(Graphics g, RectangleF pill, float a, long now, float dt)
+    {
+        float m = MathF.Round(XM * P), size = MathF.Round(XART * P), k = 0.8f + 0.2f * a;
+        float cy = pill.Y + pill.Height / 2; if (!hMoving) cy = MathF.Round(cy);
+        appIcon ??= AppIcon((int)size);
+        float isz = a < 1 ? size * k : size;
+        OneArt(g, appIcon, pill.X + m + (size - isz) / 2, cy - isz / 2, isz, isz * 0.225f, a);
+
+        // the words and the button wait until the opening island has room for both
+        a *= Smooth(Math.Clamp((pill.Width / P - 240) / 90, 0, 1));
+        // the text; when what it says changes, the old line rises out and the new one rises in, like a song's title
+        var say = Updates.Notice;
+        if (say != words) { oldWords = words; words = say; wordsAt = oldWords.Title == null ? 0 : now; }
+        float sw2 = Ease((now - wordsAt) / (float)SWAP_MS), tx = pill.X + m + size + MathF.Round(12 * P);
+        buttonsMoving |= sw2 < 1;
+        void Row(string s, string old, FontFamily fam, float px, Color c, float dy)
+        {
+            var t = Note(s, fam, px, c);
+            float y = MathF.Round(dy * P - t.CapMid) + cy;
+            if (s == old || sw2 >= 1) { Soft(g, t, tx, y, a); return; }
+            if (old != null) Soft(g, Note(old, fam, px, c), tx, y - 6 * P * sw2, a * (1 - sw2));
+            Soft(g, t, tx, y + 6 * P * (1 - sw2), a * sw2);
+        }
+        Row(words.Title, oldWords.Title, Fonts.UiBold, 16, Color.White, -9.5f);
+        Row(words.Text, oldWords.Text, Fonts.UiRegular, 14, Theme.Secondary, 10);
+
+        bool busy = Updates.Busy;
+        float b0 = busyA;
+        busyA = busy ? Math.Min(1, busyA + dt / 0.3f) : Math.Max(0, busyA - dt / 0.3f);
+        float want = busy ? Updates.Progress : 0;
+        got += (want - got) * (1 - MathF.Exp(-8 * dt));
+        if (Math.Abs(want - got) < 0.002f) got = want;
+        float b = Smooth(busyA), h = BTN_H * P, w = Mix(BTN_W * P, h, b), right = pill.Right - m - 4 * P;
+        var rc = new RectangleF(right - w, cy - h / 2, w, h);
+        ctrl[3] = a > 0.5f && !busy ? RectangleF.Inflate(rc, 4 * P, 6 * P) : RectangleF.Empty; // a little larger than it looks
+        bool over = ctrl[3].Contains(mouse);
+        glow[3] += ((over ? 1 : 0) - glow[3]) * (1 - MathF.Exp(-dt * 16));
+        if (Math.Abs((over ? 1 : 0) - glow[3]) < 0.01f) glow[3] = over ? 1 : 0; else buttonsMoving = true;
+        buttonsMoving |= push[3].Step(pressed == 3 && over ? 92 : 100, dt, 0.3f, 0.35f) | busyA != b0 | got != want;
+
+        var st = g.Save();
+        float bs = k * push[3].X / 100, bx = rc.X + w / 2;
+        if (bs != 1) { g.TranslateTransform(bx, cy); g.ScaleTransform(bs, bs); g.TranslateTransform(-bx, -cy); }
+        if (b < 1)
+        {
+            using (var p = Shapes.Round(rc, h / 2))
+            using (var f = new SolidBrush(Color.FromArgb((int)((82 + 26 * glow[3]) * a * (1 - b)), 118, 118, 128))) g.FillPath(f, p); // Apple's tertiary fill
+            noticeButton = Updates.Button ?? noticeButton; // keeps its word while it closes up into the ring
+            var t = Note(noticeButton, Fonts.UiBold, 14, Theme.Blue);
+            float la = a * Math.Max(0, 1 - 2 * b); // the word is gone before the button is too narrow for it
+            Blit(g, t, t.Lit, bx - t.Width / 2, cy - t.CapMid, la);
+        }
+        if (b > 0) Ring(g, bx, cy, 12.5f * P, 3 * P, got, a * b);
+        g.Restore(st);
+    }
+
+    /// The App Store's download ring.
+    internal static void Ring(Graphics g, float cx, float cy, float r, float width, float part, float a)
+    {
+        using (var track = new Pen(Color.FromArgb((int)(60 * a), 235, 235, 245), width)) g.DrawEllipse(track, cx - r, cy - r, r * 2, r * 2);
+        if (part <= 0.005f) return;
+        using var arc = new Pen(Theme.A(Theme.Blue, a), width) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(arc, cx - r, cy - r, r * 2, r * 2, -90, 360 * Math.Min(1, part));
+    }
+
+    Run Note(string s, FontFamily fam, float px, Color c) =>
+        notes.TryGetValue(s, out var t) ? t : notes[s] = Bake(s, null, fam, FontStyle.Regular, px * P, c, false, true);
+
+    /// LyricDrop's mark on a white tile with iOS's icon corners.
+    static Bitmap AppIcon(int size)
+    {
+        using var tile = new Bitmap(256, 256, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(tile))
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.Clear(Color.White);
+            try
+            {
+                using var icon = new Icon(Path.Combine(AppContext.BaseDirectory, "LyricDrop.ico"), 256, 256);
+                using var mark = icon.ToBitmap();
+                g.DrawImage(mark, new Rectangle(36, 36, 184, 184));
+            }
+            catch (Exception e) { Log.Write("app icon: " + e.Message); }
+        }
+        return Rounded(tile, size, size * 0.225f);
+    }
+
     /// Text too long for its space runs out softly instead of being cut: the island is solid black, so a black fade over the
     /// end does it. Each side only fades while there's more text past it.
     void FadeEdges(Graphics g, float x0, float x1, float y, float h, float slid, float over)
@@ -658,7 +777,7 @@ sealed class IslandWindow : LayeredForm
         var hit = Pill; hit.Inflate(6 * P, 6 * P);
         bool over = free && hit.Contains(cp) && (hovering || (Native.GetAsyncKeyState(0x01) & 0x8000) == 0);
         near = over;
-        if (over) { awaySince = -1; if (overSince < 0) overSince = now; if (now - overSince >= HOVER_MS) hovering = true; }
+        if (over) { awaySince = -1; if (overSince < 0) overSince = now; if (now - overSince >= (notice ? NOTICE_HOVER_MS : HOVER_MS)) hovering = true; }
         else
         {
             overSince = -1;
@@ -685,7 +804,7 @@ sealed class IslandWindow : LayeredForm
         return true;
     }
 
-    int Under(Point p) { for (int i = 0; i < 3; i++) if (ctrl[i].Contains(p)) return i; return -1; }
+    int Under(Point p) { for (int i = 0; i < ctrl.Length; i++) if (ctrl[i].Contains(p)) return i; return -1; }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -700,9 +819,10 @@ sealed class IslandWindow : LayeredForm
         int i = Under(e.Location);
         if (hovering && e.Button == MouseButtons.Left && i >= 0 && i == pressed)
         {
+            push[i].V -= 220; // even the quickest click is seen
+            if (i == 3) { pressed = -1; Updates.Go(); return; }
             if (i == 1) { optimisticPaused = !shownPaused; optimisticAt = clock; }
             else slide[i].V += (i - 1) * 150; // skips lean the way they go
-            push[i].V -= 220; // even the quickest click is seen
             Control?.Invoke(i);
         }
         pressed = -1;
@@ -840,7 +960,8 @@ sealed class IslandWindow : LayeredForm
     protected override void Dispose(bool disposing)
     {
         cur?.Dispose(); prev?.Dispose(); title?.Dispose(); artist?.Dispose(); prevTitle?.Dispose(); prevArtist?.Dispose();
-        capsule?.Dispose(); artSmall?.Dispose(); artBig?.Dispose(); oldSmall?.Dispose(); oldBig?.Dispose(); fade.Dispose();
+        foreach (var t in notes.Values) t.Dispose();
+        appIcon?.Dispose(); capsule?.Dispose(); artSmall?.Dispose(); artBig?.Dispose(); oldSmall?.Dispose(); oldBig?.Dispose(); fade.Dispose();
         foreach (var t in times.Values) t.Dispose();
         base.Dispose(disposing);
     }

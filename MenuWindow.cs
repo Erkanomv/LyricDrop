@@ -16,13 +16,13 @@ sealed class MenuWindow : LayeredForm
 {
     // iPhone Settings: rows in two inset cards with hairlines inside, and Quit as a red card of its own
     const float W = 380, M = 20, R = 36, ART = 64, ROW = 44, GAP = 14, PAD = 14, ITEM = 32;
-    const int N = 6, GROUP_END = 3; // a gap after row 3: the island's look, then behaviour
+    const int N = 7, GROUP_END = 3; // a gap after row 3: the island's look, then behaviour
     const float PREVIEW_Y = M + ART + 36; // centre of the live lyric line
     static float RowTop(int i) => PREVIEW_Y + 32 + i * ROW + (i > GROUP_END ? GAP : 0);
     static float RowsEnd => RowTop(N - 1) + ROW + GAP + ROW; // the last card, then Quit's
     static float PanelH => RowsEnd + 14 + 16 + M;
 
-    enum Kind { Switch, Segment, Stepper, Popup }
+    enum Kind { Switch, Segment, Stepper, Popup, Button }
     sealed record Row(string Label, Kind Kind, Func<string> Value, Action<int> Change, string[] Options = null);
 
     readonly App app;
@@ -42,6 +42,7 @@ sealed class MenuWindow : LayeredForm
     int selected, listPick = -1, hoverItem = -1, inset, padX;
     bool keyboard, closing, handed, dirty, quitHover, listOpen, leftAtOpen, notchAtOpen;
     int sizeAtOpen;
+    float got;                            // how much of an update's ring is drawn
     float content, foldFrom; // how visible the contents are, and how visible they were when closing began
     long openedAt, morphAt;
     double lastMs;
@@ -63,6 +64,7 @@ sealed class MenuWindow : LayeredForm
             new("Font", Kind.Popup, () => Fonts.Get(S.IslandFont).Name, d => S.IslandFont = Fonts.Next(S.IslandFont, d)),
             new("Lyrics timing", Kind.Stepper, () => (S.OffsetMs / 1000.0).ToString("+0.00;−0.00;0.00") + " s", d => S.OffsetMs += d * 50),
             new("Open at login", Kind.Switch, () => Autostart.Enabled ? "on" : "off", _ => Autostart.Enabled = !Autostart.Enabled),
+            new(null, Kind.Button, () => app.Updates.Button, _ => app.Updates.Go()), // its label is the new version's name once there is one
         };
         knob = rows.Select(_ => new Spring()).ToArray();
     }
@@ -120,7 +122,7 @@ sealed class MenuWindow : LayeredForm
     void Change(int row, int d)
     {
         rows[row].Change(d);
-        Saved();
+        if (rows[row].Kind == Kind.Button) dirty = true; else Saved();
     }
 
     void Saved()
@@ -176,7 +178,7 @@ sealed class MenuWindow : LayeredForm
             case Keys.Down or Keys.S or Keys.Tab: selected = Math.Min(rows.Length - 1, selected + 1); return true;
             case Keys.Space or Keys.Enter:
                 if (row.Kind == Kind.Popup) OpenList();
-                else if (row.Kind == Kind.Switch) Change(selected, 1);
+                else if (row.Kind is Kind.Switch or Kind.Button) Change(selected, 1);
                 else if (row.Kind == Kind.Segment) Change(selected, ((int)Target(selected) + 1) % row.Options.Length);
                 return true;
         }
@@ -184,7 +186,7 @@ sealed class MenuWindow : LayeredForm
         // a switch or segment only changes when the arrow points the other way
         if (row.Kind == Kind.Segment) { int k = Math.Clamp((int)Target(selected) + d, 0, row.Options.Length - 1); if (k != (int)Target(selected)) Change(selected, k); }
         else if (row.Kind == Kind.Switch) { if (Target(selected) > 0.5f != d > 0) Change(selected, d); }
-        else Change(selected, d);
+        else if (row.Kind != Kind.Button) Change(selected, d);
         return true;
     }
 
@@ -233,7 +235,7 @@ sealed class MenuWindow : LayeredForm
     RectangleF ControlRect(int i)
     {
         float cy = RowRect(i).Y + ROW * s / 2;
-        (float w, float h) = rows[i].Kind switch { Kind.Switch => (46f, 28f), Kind.Segment => (66f * rows[i].Options.Length, 28f), Kind.Stepper => (94f, 30f), _ => (160f, 30f) };
+        (float w, float h) = rows[i].Kind switch { Kind.Switch => (46f, 28f), Kind.Segment => (66f * rows[i].Options.Length, 28f), Kind.Stepper => (94f, 30f), Kind.Button => (76f, 28f), _ => (160f, 30f) };
         return new RectangleF(RowRect(i).Right - w * s, cy - h * s / 2, w * s, h * s);
     }
 
@@ -280,6 +282,12 @@ sealed class MenuWindow : LayeredForm
             for (int i = 0; i < rows.Length; i++)
                 if (rows[i].Kind == Kind.Switch) DrawSwitch(g, ControlRect(i), knob[i].X, content);
                 else if (rows[i].Kind == Kind.Segment) DrawSegment(g, ControlRect(i), knob[i].X, rows[i].Options.Length, content);
+                else if (rows[i].Kind == Kind.Button && app.Updates.Busy)
+                {
+                    got = app.Updates.Progress < got ? 0 : got + (app.Updates.Progress - got) * (1 - (float)Math.Exp(-8 * dt));
+                    var br = ControlRect(i);
+                    IslandWindow.Ring(g, br.Right - br.Height / 2, br.Y + br.Height / 2, 10 * s, 2.5f * s, got, content);
+                }
             Copy(g, layer, 0, 0, content);
             Preview(g, pb, set, content, dt);
             Wave(g, pb is { Playing: true }, content, dt);
@@ -431,7 +439,7 @@ sealed class MenuWindow : LayeredForm
         {
             var r = RowRect(i);
             float cy = r.Y + r.Height / 2;
-            Say(g, rows[i].Label, Fonts.UiRegular, 15, r.X, cy - 10.5f * s, Color.White);
+            Say(g, rows[i].Label ?? app.Updates.Label, Fonts.UiRegular, 15, r.X, cy - 10.5f * s, Color.White);
             DrawControl(g, i, cy);
             // hairlines inside a group start at the label and run to the card's edge, as iOS draws them
             if (i != GROUP_END && i != rows.Length - 1) g.DrawLine(sep, r.X, (int)r.Bottom + 0.5f, Card(0, 0).Right, (int)r.Bottom + 0.5f);
@@ -498,6 +506,19 @@ sealed class MenuWindow : LayeredForm
                 Say(g, v, Fonts.UiRegular, 15, rc.X - 12 * s - vw, cy - 10.5f * s, Soft);
                 hits.Add((new RectangleF(rc.X, rc.Y, rc.Width / 2, rc.Height), i, -1));
                 hits.Add((new RectangleF(rc.X + rc.Width / 2, rc.Y, rc.Width / 2, rc.Height), i, 1));
+                return;
+            }
+            case Kind.Button: // the App Store's button; while it downloads, a ring takes its place (drawn every frame)
+            {
+                if (app.Updates.Busy) return;
+                string v = row.Value();
+                bool text = v == null; // nothing to update: plain text, and a click looks again
+                var fam = text ? Fonts.UiRegular : Fonts.UiBold;
+                v ??= app.Updates.Status;
+                float vw = g.MeasureString(v, F(fam, text ? 15 : 14), PointF.Empty, StringFormat.GenericTypographic).Width;
+                if (!text) using (var p = Shapes.Round(rc, rc.Height / 2)) using (var b = new SolidBrush(Fill)) g.FillPath(b, p);
+                Say(g, v, fam, text ? 15 : 14, text ? rc.Right - vw : rc.X + (rc.Width - vw) / 2, cy - (text ? 10.5f : 9.8f) * s, text ? Soft : Theme.Blue);
+                hits.Add((text ? RowRect(i) : rc, i, 1));
                 return;
             }
             default: // pop-up button: the font's name in that font, and Apple's up-down chevron

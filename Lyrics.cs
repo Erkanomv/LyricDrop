@@ -349,6 +349,7 @@ static class Lyrics
         Check(!Fonts.HasCyrillic(bungee.Family) && Fonts.HasCyrillic(mont.Family) && Fonts.HasCyrillic(Fonts.UiBold), "knows which fonts have Cyrillic");
         Check(Fonts.For("\u0416 a", bungee.Family, bungee.Style).Family == mont.Family && Fonts.For("a", bungee.Family, bungee.Style).Family == bungee.Family,
             "Cyrillic text leaves a font without Cyrillic, other text stays");
+        Check(Updates.Test(), "updates: only newer releases from our page, and only the file they list");
         Check(Spring.Test(), "spring settles, bounce overshoots a little, no bounce never overshoots");
         var fill = new IslandWindow.Run { Line = new Line("ab cd", 0, 2000, new[] { new Word("ab", 0, 1000), new Word("cd", 1000, 2000) }), X = new[] { 0f, 100 }, W = new[] { 80f, 80 } };
         Check(IslandWindow.LitX(fill, 0, false) == 0 && Math.Abs(IslandWindow.LitX(fill, 500, false) - 50) < 0.01f

@@ -39,7 +39,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME out/LyricDrop.exe --title "LyricDrop $env:GITHUB_REF_NAME" --generate-notes
+        run: |
+          # latest.json is what LyricDrop reads to find updates
+          $sha = (Get-FileHash out/LyricDrop.exe -Algorithm SHA256).Hash.ToLower()
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/LyricDrop.exe"
+          @{ tag_name = $env:GITHUB_REF_NAME; assets = @(@{ name = 'LyricDrop.exe'; digest = "sha256:$sha"; browser_download_url = $url }) } | ConvertTo-Json -Depth 5 | Set-Content out/latest.json -Encoding utf8NoBOM
+          gh release create $env:GITHUB_REF_NAME out/LyricDrop.exe out/latest.json --title "LyricDrop $env:GITHUB_REF_NAME" --generate-notes
 
       - name: Keep the exe (manual runs)
         if: github.ref_type != 'tag'

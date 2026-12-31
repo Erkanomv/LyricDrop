@@ -30,7 +30,9 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Fonts.Load(Path.Combine(AppContext.BaseDirectory, "fonts"));
-        Application.Run(new App(args.Contains("--demo")));
+        var app = new App(args.Contains("--demo"));
+        Application.Run(app);
+        if (app.Restart) { single.Dispose(); Updates.Start(); } // after an update; the new copy would quit if this one still counted as running
         return 0;
     }
 }
@@ -44,6 +46,8 @@ sealed class App : ApplicationContext
     readonly System.Windows.Forms.Timer timer = new();
     readonly NotifyIcon tray;
     readonly bool demo;
+    public readonly Updates Updates = new();
+    public bool Restart { get; private set; }
 
     static readonly LyricSet DemoSet = Lyrics.Sample(
         "Lights come up across the city", "Every word lands right on time",
@@ -71,6 +75,7 @@ sealed class App : ApplicationContext
         Media = new MediaReader(demo);
         island = new IslandWindow(ToggleMenu, Tick);
         island.Control = i => Media.Control(i);
+        island.Updates = Updates;
         menu = new MenuWindow(this, island);
         menu.Dismissed += restore => CloseMenu(restore);
         _ = island.Handle; // create the window now so the hotkey has somewhere to land
@@ -81,6 +86,9 @@ sealed class App : ApplicationContext
         // like Apple's menu-bar icons: black on a light taskbar, white on a dark one, following theme changes
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => { var old = tray.Icon; tray.Icon = TrayIcon(); old?.Dispose(); };
         if (!demo) Autostart.Refresh();
+        Updates.Changed += UpdateChanged;
+        if (!demo) Updates.Watch();
+        else if (Environment.GetCommandLineArgs().Contains("--update")) Updates.Demo();
         tray.ContextMenuStrip = new ContextMenuStrip();
         tray.ContextMenuStrip.Items.Add("Settings…", null, (_, _) => ToggleMenu());
         var moreItem = new ToolStripMenuItem("More lyric sources (experimental)") { CheckOnClick = true, Checked = S.MoreSources }; // more sources (experimental)
@@ -93,6 +101,15 @@ sealed class App : ApplicationContext
         timer.Tick += (_, _) => Tick();
         timer.Start();
         Log.Write(demo ? "demo mode" : "watching Spotify");
+    }
+
+    async void UpdateChanged()
+    {
+        menu.MarkDirty();
+        if (demo || Restart || Updates.State != Updates.Step.Ready) return;
+        Restart = true;
+        await Task.Delay(1500); // long enough to read "Restarting"
+        Quit();
     }
 
     public string LyricStatus =>
